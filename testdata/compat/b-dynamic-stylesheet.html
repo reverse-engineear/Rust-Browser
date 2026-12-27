@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat dynamic stylesheet</title>
+  <link rel="stylesheet" href="/css/base.css">
+</head>
+<body>
+  <div id="static-style-target" class="sheet-box">static stylesheet target</div>
+  <div id="dynamic-style-target">dynamic stylesheet target</div>
+  <script>
+    window.__results = { linkOnload: false, linkOnerror: false, engineTag: `boa` };
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/css/dynamic.css?delay=10';
+    link.onload = function () { window.__results.linkOnload = true; };
+    link.onerror = function () { window.__results.linkError = true; };
+    document.head.appendChild(link);
+
+    const badLink = document.createElement('link');
+    badLink.rel = 'stylesheet';
+    badLink.href = '/css/missing-dynamic.css';
+    badLink.onload = function () { window.__results.badLinkLoaded = true; };
+    badLink.onerror = function () { window.__results.linkOnerror = true; };
+    document.head.appendChild(badLink);
+  </script>
+</body>
+</html>

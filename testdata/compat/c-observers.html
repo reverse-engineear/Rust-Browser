@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat observers</title>
+  <style>
+    body { margin: 0; }
+    #box { width: 120px; height: 40px; background-color: #123456; }
+    #visible { width: 100px; height: 30px; background-color: #654321; }
+  </style>
+</head>
+<body>
+  <div id="visible" style="width: 100px; height: 30px; background-color: #654321;"></div>
+  <div id="target" data-k="0">observer target</div>
+  <div id="box" style="width: 120px; height: 40px; background-color: #123456;"></div>
+  <div id="mo-out">mut:none</div>
+  <script>
+    window.__results = {
+      mutationLog: [],
+      mutationTypes: [],
+      mutationDelivered: false,
+      resizeLog: [],
+      intersectionLog: [],
+      observerTypes: [typeof MutationObserver, typeof ResizeObserver, typeof IntersectionObserver].join('|'),
+      engineTag: `boa`
+    };
+
+    const target = document.getElementById('target');
+    const moOut = document.getElementById('mo-out');
+    const mo = new MutationObserver((records) => {
+      const types = records.map((r) => r.type);
+      window.__results.mutationTypes = window.__results.mutationTypes.concat(types);
+      window.__results.mutationLog.push(records.length);
+      moOut.textContent = 'mut:' + window.__results.mutationTypes.join(',');
+    });
+    mo.observe(target, { attributes: true, childList: true, subtree: true, attributeOldValue: true, characterData: true });
+    target.setAttribute('data-k', '1');
+    const child = document.createElement('span');
+    child.textContent = 'child';
+    target.appendChild(child);
+    target.setAttribute('data-k', '2');
+
+    const box = document.getElementById('box');
+    const ro = new ResizeObserver((entries) => {
+      window.__results.resizeLog.push(entries.map((e) => (
+        e.target.id + ':' + Math.round(e.contentRect.width) + 'x' + Math.round(e.contentRect.height) + ':' + (e instanceof ResizeObserverEntry)
+      )).join('|'));
+    });
+    ro.observe(box);
+
+    const visible = document.getElementById('visible');
+    const io = new IntersectionObserver((entries) => {
+      window.__results.intersectionLog.push(entries.map((e) => (
+        e.target.id + ':' + e.isIntersecting + ':' + (e.intersectionRatio > 0) + ':' + (e instanceof IntersectionObserverEntry)
+      )).join('|'));
+    }, { threshold: 0.1 });
+    io.observe(visible);
+
+    setTimeout(() => {
+      window.__results.mutationDelivered = window.__results.mutationTypes.indexOf('attributes') >= 0 &&
+        window.__results.mutationTypes.indexOf('childList') >= 0;
+      window.__results.disconnectTypes = [typeof mo.disconnect, typeof ro.unobserve, typeof io.takeRecords].join('|');
+      mo.disconnect();
+      ro.disconnect();
+      io.disconnect();
+    }, 30);
+  </script>
+</body>
+</html>

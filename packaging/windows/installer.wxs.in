@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- WiX v4 template. Harvest the payload directory into PayloadComponents, e.g.:
+     wix heat dir "dist\wix\payload" -cg PayloadComponents -dr INSTALLFOLDER -sreg -scom -sfrag -var var.PayloadPath -out "dist\wix\PayloadComponents.wxs"
+     wix build "dist\wix\rust-browser.wxs" "dist\wix\PayloadComponents.wxs" -d PayloadPath="dist\wix\payload" -o "dist\wix\rust-browser-@VERSION@-windows-x64.msi"
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Rust Browser"
+    Manufacturer="Rust Browser Maintainers"
+    Version="@VERSION4@"
+    UpgradeCode="7d3f2c4e-8a56-4f0e-9f0a-5b8f4e2c1a77"
+    Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rust Browser is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Rust Browser" />
+    </StandardDirectory>
+    <Feature Id="MainFeature" Title="Rust Browser" Level="1">
+      <ComponentGroupRef Id="PayloadComponents" />
+    </Feature>
+  </Package>
+</Wix>

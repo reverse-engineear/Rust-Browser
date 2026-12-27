@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat defer and async scripts</title>
+  <script>
+    window.__results = { order: [], bodyInline: false, deferOne: false, deferTwo: false, asyncOne: false, asyncTwo: false, engineTag: `boa` };
+    const mark = (value) => window.__results.order.push(value);
+    mark('head-inline');
+    document.addEventListener('DOMContentLoaded', () => mark('DOMContentLoaded'));
+  </script>
+  <script defer src="/js/defer-1.js?delay=140&amp;tag=defer-1"></script>
+  <script defer src="/js/defer-2.js?delay=10&amp;tag=defer-2"></script>
+  <script async src="/js/async-1.js?delay=80&amp;tag=async-1"></script>
+</head>
+<body>
+  <div id="parse-marker">parser continues</div>
+  <script>mark('body-inline'); window.__results.bodyInline = true;</script>
+  <script async src="/js/async-2.js?delay=10&amp;tag=async-2"></script>
+</body>
+</html>

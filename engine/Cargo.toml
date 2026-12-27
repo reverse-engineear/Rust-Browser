@@ -1,0 +1,44 @@
+[package]
+name = "rust_browser_engine"
+version = "0.1.0"
+edition = "2021"
+description = "Embedded Rust browser engine core: HTML -> DOM -> layout -> scene, extension hooks, FFmpeg media backend, Widevine L3 DRM pipeline"
+
+[lib]
+name = "webengine"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rsa = { version = "0.9", features = ["sha1"] }
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = "0.10"
+hmac = "0.12"
+cmac = "0.7"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+rand = "0.8"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+boa_engine = "0.22"
+# Optional taffy adapter for flexbox/grid parity calibration (`--features taffy`).
+taffy = { version = "0.17", optional = true, features = ["parse"] }
+# Optional native GPU renderer prototype (`--features wgpu`). Feature-gated so
+# default desktop/mobile builds do not require a GPU dependency tree.
+wgpu = { version = "27.0.1", optional = true, default-features = false, features = ["vulkan", "dx12", "gles", "wgsl", "std"] }
+pollster = { version = "0.4", optional = true }
+fontdue = { version = "0.9.5", optional = true }
+rustybuzz = { version = "0.20.1", optional = true }
+unicode-bidi = { version = "0.3.18", optional = true }
+image = { version = "0.25.10", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+lyon = { version = "1.0.19", optional = true }
+
+[features]
+taffy = ["dep:taffy"]
+wgpu = ["dep:wgpu", "dep:pollster", "dep:fontdue", "dep:rustybuzz", "dep:unicode-bidi", "dep:image", "dep:lyon"]
+
+[profile.release]
+# Throughput-oriented release profile. panic=abort is deliberately NOT used:
+# the FFI boundary wraps calls in catch_unwind and relies on unwinding.
+opt-level = 3
+lto = "thin"
+codegen-units = 1

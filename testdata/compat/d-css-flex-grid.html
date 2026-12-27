@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat CSS flex and grid</title>
+  <style>
+    body { margin: 0; }
+    .row { display: flex; gap: 10px; width: 300px; align-items: flex-start; }
+    .a { width: 40px; height: 20px; background-color: #111111; }
+    .b { width: 60px; height: 20px; background-color: #222222; }
+    .c { height: 20px; flex: 1 1 0; background-color: #333333; }
+    .order-row { display: flex; width: 300px; }
+    .o1 { order: 2; width: 50px; height: 20px; background-color: #444444; }
+    .o2 { order: -1; width: 50px; height: 20px; background-color: #555555; }
+    .o3 { order: 1; width: 50px; height: 20px; background-color: #666666; }
+    .col { display: flex; flex-direction: column; width: 100px; gap: 5px; }
+    .col-a { height: 20px; background-color: #888888; }
+    .col-b { height: 30px; background-color: #999999; }
+    .grid { display: grid; grid-template-columns: 100px 1fr; gap: 10px; width: 320px; }
+    .g1 { height: 20px; background-color: #0b0c0d; }
+    .g2 { height: 20px; background-color: #1b1c1d; }
+    .gspan { grid-column: 1 / -1; height: 20px; background-color: #2b2c2d; }
+    .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; width: 208px; }
+    .cell { height: 20px; background-color: #3b3c3d; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+  </div>
+  <div class="order-row">
+    <div class="o1"></div>
+    <div class="o2"></div>
+    <div class="o3"></div>
+  </div>
+  <div class="col">
+    <div class="col-a"></div>
+    <div class="col-b"></div>
+  </div>
+  <div class="grid">
+    <div class="g1"></div>
+    <div class="g2"></div>
+    <div class="gspan"></div>
+  </div>
+  <div class="grid2">
+    <div class="cell"></div>
+    <div class="cell"></div>
+    <div class="cell"></div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Compat accessibility sample</title>
+  <style>
+    body { margin: 0; }
+    label { font-size: 14px; }
+    input, button, select, textarea { font-size: 16px; }
+  </style>
+</head>
+<body>
+  <main id="main">
+    <h1 id="heading">Accessibility Form</h1>
+    <form id="form" action="/submit" method="get">
+      <label for="fullname">Full name</label>
+      <input id="fullname" name="fullname" type="text" required autocomplete="name" aria-label="Full name">
+      <label for="email">Email address</label>
+      <input id="email" name="email" type="email" required placeholder="you@example.com">
+      <label for="subscribe"><input id="subscribe" name="subscribe" type="checkbox" checked> Subscribe to updates</label>
+      <label for="role">Role</label>
+      <select id="role" name="role">
+        <option value="user">User</option>
+        <option value="admin">Admin</option>
+      </select>
+      <button id="send" type="submit" aria-label="Send form">Send</button>
+      <button id="help" type="button" aria-label="Help" disabled>?</button>
+    </form>
+    <img id="logo" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Compat logo" width="24" height="24">
+    <div id="live" role="status" aria-live="polite">Ready</div>
+  </main>
+  <script>
+    window.__results = { engineTag: `boa` };
+    const f = document.getElementById('form');
+    window.__results.formAction = f.getAttribute('action');
+    window.__results.inputs = Array.from(f.querySelectorAll('input,select,button')).map((el) => (
+      el.id + ':' + (el.getAttribute('type') || el.tagName.toLowerCase()) + ':' +
+      (el.disabled ? 'disabled' : 'enabled') + ':' + (el.getAttribute('aria-label') || '')
+    )).join('|');
+    window.__results.labelFor = document.querySelector('label[for="email"]').textContent.trim();
+    window.__results.checked = document.getElementById('subscribe').checked;
+    window.__results.headingText = document.getElementById('heading').textContent;
+    window.__results.liveRole = document.getElementById('live').getAttribute('role');
+    window.__results.liveAria = document.getElementById('live').getAttribute('aria-live');
+    window.__results.alt = document.getElementById('logo').getAttribute('alt');
+    window.__results.placeholder = document.getElementById('email').getAttribute('placeholder');
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat module imports</title>
+  <script>
+    window.__results = { order: [], moduleDep: null, moduleMain: null };
+    const note = (value) => window.__results.order.push(value);
+  </script>
+  <script type="module" src="/js/mod-main.js"></script>
+</head>
+<body>
+  <div id="module-out">module pending</div>
+  <script type="module">
+    import { format } from './js/fmt/format.js';
+    window.__results.importMap = format('ok');
+    window.__results.order.push('importmap-module');
+    document.getElementById('module-out').textContent = 'module:' + window.__results.moduleMain + '|' + window.__results.importMap;
+  </script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+# Engine Audit — Evidence-Based Status (Phase 0)
+
+Audit date: 2026-12-27. Scope: `/root/rust_browser` (Rust crate `engine/`,
+Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
+
+- **Implemented + runtime verified** — code + automated tests and/or real
+  runtime execution in this workspace.
+- **Implemented, insufficiently tested** — code exists and unit tests/static
+  checks pass, but real platform/device/runtime verification is missing.
+- **Partially implemented** — meaningful working subset with documented gaps.
+- **Scaffold only** — protocol/project/native skeleton, not a working feature
+  end-to-end.
+- **Not implemented** — no meaningful implementation.
+
+## 1. Measured verification baseline (this workspace)
+
+- Rust library tests: latest full run `309 passed` + the one timing-flaky test
+  fixed and retested pass (310 total expected); fuzz smoke `3 passed`
+  (17.45 s); binary unit tests `2 passed`.
+- Flutter tests: `1140 passed` (after phase performance/renderer-bridge work; 1105 at
+  initial audit); `flutter analyze --no-pub` clean; Linux release build successful.
+- Project harnesses: conformance `63/63`; project WPT micro-suite `52/52`;
+  compat suite `84/84`; screenshot regression `3/3`; Linux sandbox demo pass;
+  CDM static checks 155; WebView static checks 378; MSE static checks 325;
+  keystore static checks pass.
+- Live smoke (pre-latest perf/refactor changes, network-dependent): 14–15 of
+  16 sites loaded; BBC/old.reddit/GitHub occasionally timeout; old.reddit
+  custom-element page still renders blank; Python/Bing/Node JS errors were
+  fixed in the last live JS pass.
+- Important caveat: these are project tests, not upstream WPT/Test262
+  conformance or side-by-side Chromium/Firefox benchmarks.
+
+## 2. Subsystem audit
+
+### 2.1 HTML parsing and Document (`engine/src/html.rs`)
+
+- Status: **Implemented + runtime verified** for HTML5 tree construction via
+  `html5ever`; **partially implemented** for exact DOM/node fidelity.
+- Evidence: `html::tests` 15 passed; shadow-root/slot helpers; templates
+  preserved as serialized HTML; doctype/SVG/MathML namespace and original tag
+  metadata; `scripting_enabled = true`; raw-text serialization fixes.
+- Gaps: comments omitted from arena `NodeKind`; `<template>` content is not a
+  live fragment tree in Rust (JS side has template content sync); DOM live
+  collections and some mutation semantics only approximated in JS prelude;
+  `<template>` outerHTML serializer omission.
+
+### 2.2 JavaScript engine (`engine/src/js/`)
+
+- Status: **Implemented + runtime verified** (Boa 0.22 primary; legacy
+  interpreter removed); **partially implemented** standards/performance.
+- Evidence: only `mod.rs`, `boa_runtime.rs`, `json_mini.rs` remain; Boa runs on
+  one dedicated OS thread to avoid GC/thread-handle corruption; dynamic
+  assets/scroll/cookies/timers/fetch/XHR/workers/SW/MSE/EME queues via FFI;
+  `js::boa_runtime` 89–90 tests; `js::tests` 20; Boa Fetch/Headers/Request/
+  Response/URL/URLSearchParams, DOM/CSSOM/custom elements/shadow slots,
+  observers, Canvas/WebGL/WebGPU recording, WebAssembly core interpreter,
+  WebRTC synthetic surface, WebAudio synthetic surface.
+- Gaps: no JIT; heavy pages slow; not full ECMAScript/Web API conformance;
+  WebRTC/WebAudio page-side native bridge limited; WASM SIMD/threads/GC/
+  exceptions/component-model missing; full URL/WHATWG and DOM quirks remain;
+  CSSOM/adopted stylesheets do not drive Rust layout.
+
+### 2.3 CSS parsing, cascade, layout (`layout.rs`, `css_compat.rs`)
+
+- Status: **Partially implemented** (broad working subset; not full CSS).
+- Evidence: 23k-line layout engine; 122+ layout tests (expected after current
+  perf edits); modern selectors (`:is/:where/:not/:has/:nth-child(of)`),
+  `var()`, `calc/min/max/clamp`, `@layer`, `@container` style queries,
+  `@supports`, `box-sizing`, flex/grid/table/position/sticky/containing blocks/
+  clip/overflow metadata, shadow DOM composed layout/slots, `::before/::after`
+  text/decorative boxes and counters, ARIA metadata emission.
+- Gaps: legacy `border-box` default differs from CSS; no full incremental
+  style/layout invalidation; missing/approximate CSS specs (complete table
+  formatting, complex text/inline fragmentation, some transforms/animations,
+  clip-path/mask/filter execution in shell, `display:contents` table edge
+  cases, external/adopted shadow styles, exact font metrics/shaping in Rust).
+- Performance: full-page layout per mutation; known bottlenecks being
+  optimized in phase performance work.
+
+### 2.4 Scene / display-list / renderer boundary
+
+- Status: **Partially implemented** — flat Scene JSON + compact binary scene
+  encoder/decoder exists (phase performance work) but no typed hierarchical
+  DisplayList renderer yet; Flutter renderer is the only production renderer.
+- Evidence: `scene.rs` has `SceneBox` (29 Rust fields / 85 Dart fields),
+  `BoxMeta` (29 fields), `BoxKind` 10 variants, `to_json`, `to_binary`,
+  `from_binary`; Dart `SceneBox.fromJson`; `SceneCompositor`/`ScenePainter`
+  `CustomPainter` path; software Canvas/WebGL/WebGPU + optional Flutter
+  FragmentProgram helper (`canvas_painter.dart`, `lib/canvas/`), not a
+  browser-wide GPU renderer.
+- Gaps: no Rust `wgpu` renderer/surface; no typed `DisplayList` commands; no
+  incremental paint invalidation across all layers; scene box model encodes
+  paint properties often as strings; Flutter shell still owns image/text
+  rendering.
+
+### 2.5 Networking and web security (`app/lib/net/`, `security/`)
+
+- Status: **Implemented partially, runtime verified locally/live**; **partially
+  verified** vs full browser networking.
+- Evidence: HTTP/1.1 + pure-Dart HTTP/2 (`hpack.dart`, `http2_client.dart`),
+  cookies/partitioning/SameSite, memory+disk cache ETag/304, proxy/SOCKS5,
+  redirects/retries/timeouts, CSP (incl. nonces/hashes/`strict-dynamic`),
+  CORS/COOP/COEP/CORP/referrer/permissions policy/mixed content/HSTS, SRI
+  hashes, Safe Browsing/download scanner, extension blocking, SW shell
+  interception, import maps/integrity, dynamic asset loader, CSP dynamic
+  module fix, HTTP/3/QUIC/TLS 1.3 pure-Dart stack with X.509 verifier, PTO/key
+  update and opt-in PageLoader routing.
+- Gaps: HTTP/3 default disabled (`ProtocolCapabilities.http3Supported` false),
+  no live external H3 interop/connection pooling evidence; CSP directives
+  incomplete (no full frame/object/media/font/base-uri/form-action/reporting);
+  HSTS not persisted; DoH/DoT absent; TLS stack lacks full X.509 edge cases
+  (RSA-PSS certs, DSA, P-521, Ed448, CRL/OCSP/CT); no full process boundary
+  enforcing origin policy across renderers; live smoke shows site timeouts.
+
+### 2.6 Media, DRM, audio
+
+- Status: **Partially implemented / mixed scaffold**.
+- Evidence: FFmpeg subprocess player/recording; MSE temp-file backend and
+  JS/EME FFI queues; Dart `EmeMsePlaybackBridge`, native CDM channel,
+  Android MediaDrm, Windows MF skeleton, Linux GStreamer/FFmpeg plugin + event
+  pump + appsink frame bridge; native MSE frame surface/widget; ALSA dynamic
+  FFI + PulseAudio native protocol backend; WebAudio offline PCM graph/FFT/WAV;
+  Widevine L3/WVD/CENC code in Rust; FairPlay/PlayReady protocol codecs; local
+  mock license server + persistent license store + Android/iOS/Windows keystore
+  encryption; tests (DRM/audio/media many).
+- Gaps: real platform CDM binaries/device certificates/provisioning not
+  present; Widevine L1/L3 native CDM, FairPlay device CDM, PlayReady sealed CDM
+  require vendor/device authorization; Linux GStreamer runtime untested here;
+  Windows media renderer/surface and real incremental ExoPlayer/Media3 on
+  Android not runtime-verified; audio hardware unavailable in PRoot (ALSA/Pulse
+  probe honest unavailable); EME native decryption not wired into Rust MSE
+  output pipeline; no WebRTC page JS media path; no Picture-in-Picture/
+  hardware video surfaces.
+
+### 2.7 Workers / Service Workers / storage / extensions
+
+- Status: **Partially implemented + runtime verified subset**.
+- Evidence: isolate Worker with own BrowserEngine, worker protocol, Service
+  Worker isolate host + lifecycle/fetch interception/host bridge, busy-period
+  scheduler + HomePage EngineEventLoop, localStorage/IndexedDB/Cache API
+  persistence, import maps, extension host `chrome.runtime`/`storage.local`/
+  `tabs`, permissions UI, bookmarks/history/passwords/downloads/sync.
+- Gaps: Worker/ServiceWorker are simulated/isolate-based not browser-process
+  service workers; no Push/Background Sync/Payment/streaming/real persistent
+  SW process; incomplete WebExtension API compatibility matrix; no Chrome
+  extension parity claim.
+
+### 2.8 Security architecture and sandbox
+
+- Status: **Partially implemented**; policy/helper/UI real; kernel isolation
+  best-effort under PRoot; not full multi-process.
+- Evidence: security modules above; `sandbox_helper` with no_new_privs,
+  default/strict/renderer seccomp deny lists, deny-net, root/pivot_root
+  attempts, ro/rw binds, hide-path, rlimits, cwd/env sanitization, applied vs
+  requested namespace reporting; `sandbox_renderer` real JSON-lines renderer;
+  `SandboxEngineRenderer` + `SandboxUiController` Secure Mode UI; site
+  isolation/COOP/COEP model; fuzz corpus; FFI catch_unwind.
+- Gaps: single process normal path; no browser/GPU/network/media process
+  split; Android/Windows sandbox native implementations not done/verified;
+  Linux namespaces/mount/GPU hide not verified as kernel-enforced under PRoot;
+  no JIT hardening (no JIT), no third-party audit/pen-test; CSP full spec gaps;
+  no crash handler/update integrity.
+
+### 2.9 Platform integration (`android/`, `windows/`, `linux/`, `macos/`, `ios/`)
+
+- Status: **Linux runtime verified**; **scaffold/implemented insufficiently
+  tested** on Windows/Android/Apple.
+- Evidence: Linux Flutter release build + screenshots + live smoke; native
+  WebView plugin sources for Android/Windows/Linux (GtkOverlay + optional
+  Flutter texture)/macOS/iOS with static checks (378 checks); CDM/MSE plugins
+  static/Kotlin-compile checks; keystore plugins Android/iOS/Windows static
+  checks; CI workflow defines Linux/Windows/Android jobs; packaging scripts.
+- Gaps: no real Windows/Android/macOS/iOS builds/runtime here; Rust cross
+  compilation/NDK toolchain not verified in this environment; no GPU surface
+  integration for renderer yet (new phase).
+
+### 2.10 DevTools / agent integration / accessibility / i18n
+
+- Status: **Partially implemented + project tests pass**.
+- Evidence: MCP stdio/HTTP server with 18 tools + permissions/audit + CLI,
+  loopback auth; CDP subset HTTP/WebSocket with Target/Page/Runtime/DOM/
+  Network/Log/Emulation/Input + advanced CSS/Debugger/Fetch/Storage; HomePage
+  DevTools/MCP toggle; ARIA scene metadata + a11y analyzer/sheet/CLI; RTL/BiDi
+  and font fallback; keyboard shortcuts; reader/translation/find/selection/
+  zoom/PDF; tests 30/49 etc.
+- Gaps: CDP Debugger/CSS synthetic, no full DevTools frontend compatibility;
+  accessibility on-device TalkBack/VoiceOver audit not possible here; some
+  aria-* state fields not represented; text scaling for page not implemented.
+
+### 2.11 Testing/CI/benchmarks
+
+- Status: **Substantial project tests; standards conformance immature**.
+- Existing: unit/integration tests, fuzz smoke (3 tests, 300 corpus), visual
+  screenshot regression 3 fixtures, compat 84 checks, conformance 63, project
+  WPT micro 52, live smoke 16 sites, sandbox demo, packaging checks, static
+  plugin checks, `engine_bench`/bench phase work in progress.
+- Missing: upstream WPT/Test262 runner + pass-rate dashboard, Chromium/Firefox
+  side-by-side benchmark hardware, crash/fuzz at scale, memory leak/soak tests,
+  GPU reference tests, Windows/Android real-device CI, battery/wakelock.
+
+## 3. Known stale docs found during audit
+
+- `docs/security_audit.md` still mentions the removed hand-written interpreter
+  and old CSP gaps (`unsafe-inline`/nonces) — refresh needed to match current
+  CSP/dynamic strict-dynamic and Boa-only code.
+- `docs/site_isolation.md` says policy layer not wired; Secure Mode UI now wires
+  simple read-only sandbox rendering, but full process isolation remains absent.
+- `README.md` describes early "tiny tokenizer" / interpreter architecture and
+  zero external crates; crate now uses html5ever/Boa/etc. and legacy
+  interpreter is removed — README needs alignment with current architecture.
+
+## 4. Immediate engineering risks / blockers
+
+1. **Web standards verification gap** — no upstream WPT/Test262 evidence; cannot
+   claim Chromium/Gecko compatibility without it.
+2. **Renderer bottleneck** — scene JSON/string paint model + Flutter-only
+   painter; wgpu renderer absent.
+3. **JS performance** — Boa interpreter; JIT/engine evaluation needed for
+   competitive JS-heavy sites.
+4. **Process isolation** — normal browsing is in-process; sandbox is opt-in
+   simple-page renderer; platform OS sandbox implementations incomplete.
+5. **Device/platform verification** — Android/Windows/Apple builds and real
+   CDM/media/GPU surfaces unverified.
+6. **Stale docs** — update as part of phase 1 to prevent false confidence.
+
+## 5. Phase 0/1 addendum (post-audit implementation)
+
+- Added renderer-independent typed `DisplayList` and `Renderer` lifecycle trait
+  with `FlutterSceneBackend` adapter and additive FFI/Dart runtime selection
+  (`renderer_bridge.dart`); default Flutter CustomPainter production path is
+  unchanged and screenshots pass 3/3.
+- Added optional feature-gated `wgpu` 27.0.1 offscreen prototype; verified
+  actual adapter detection (llvmpipe/Vulkan CPU), rendered pixels/readback,
+  resize, device-loss recovery, cleanup and timings on Linux PRoot. Results and
+  limitations in `docs/RENDERER_MIGRATION_PLAN.md` and
+  `docs/PERFORMANCE_BASELINE.md`.
+- Performance batch also added selector/style caching (~14x synthetic debug
+  speedup), network subresource concurrency/HTTP2 pooling (~2.2–2.4x synthetic
+  speedup), compositor plan/layer caches, Boa runtime hot-path caches, and
+  engine_bench baseline; full Rust default test run: 329 lib + 2 bin + 5
+  perf-test + 3 fuzz passed; Flutter 1140 passed; wgpu feature tests pass.
+- Interrupted performance subagents (standalone browser benchmark suite and
+  some worker/bench profile work) are explicitly noted as unfinished in
+  `docs/PERFORMANCE_BASELINE.md`; no false completion claims.

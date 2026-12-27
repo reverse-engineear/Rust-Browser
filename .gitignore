@@ -1,0 +1,36 @@
+# Rust build output
+engine/target/
+
+# Flutter/Dart generated output and build artifacts
+app/.dart_tool/
+app/build/
+.dart_tool/
+**/flutter/ephemeral/
+app/ios/Flutter/Generated.xcconfig
+app/ios/Flutter/flutter_export_environment.sh
+app/linux/flutter/generated_plugin_registrant.*
+app/windows/flutter/generated_plugin_registrant.*
+app/macos/Flutter/GeneratedPluginRegistrant.swift
+
+# Runtime caches/logs
+.rust_browser_cache/
+app/.rust_browser_cache/
+*.log
+**/*.log
+
+# Android/Gradle local generated state
+app/android/.gradle/
+app/android/.kotlin/
+app/android/app/build/
+app/android/local.properties
+app/android/captures/
+app/android/.cxx/
+
+# IDE/local metadata
+.idea/
+**/.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+*.swp

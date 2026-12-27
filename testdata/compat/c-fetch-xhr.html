@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat fetch and XHR</title>
+</head>
+<body>
+  <div id="fetch-out">fetch pending</div>
+  <script>
+    window.__results = {
+      fetchPromise: false,
+      fetchStatus: 0,
+      fetchJson: null,
+      fetchError: null,
+      xhrStatus: 0,
+      xhrText: null,
+      xhrReadyStates: [],
+      fetchPost: null,
+      fetchRedirect: null,
+      fetchNotFound: null,
+      cookieEcho: null,
+      setCookieEcho: null,
+      engineTag: `boa`
+    };
+
+    document.cookie = 'js_cookie=1; Path=/';
+    fetch('/api/cookies/echo')
+      .then((r) => r.json())
+      .then((d) => { window.__results.cookieEcho = d.cookie; })
+      .catch((e) => { window.__results.cookieError = String(e); });
+
+    fetch('/api/data.json')
+      .then((r) => {
+        window.__results.fetchStatus = r.status;
+        return r.json();
+      })
+      .then((d) => {
+        window.__results.fetchJson = d;
+        window.__results.fetchPromise = true;
+        document.getElementById('fetch-out').textContent = 'fetch:' + d.message + ':' + d.answer;
+      })
+      .catch((e) => { window.__results.fetchError = String(e); });
+
+    const xhr = new XMLHttpRequest();
+    xhr.onreadystatechange = function () {
+      window.__results.xhrReadyStates.push(xhr.readyState);
+    };
+    xhr.open('GET', '/api/text');
+    xhr.onload = function () {
+      window.__results.xhrStatus = xhr.status;
+      window.__results.xhrText = xhr.responseText;
+    };
+    xhr.onerror = function () { window.__results.xhrError = true; };
+    xhr.send();
+
+    fetch('/api/echo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Compat': 'yes' },
+      body: JSON.stringify({ hello: 'world', n: 7 })
+    })
+      .then((r) => r.json())
+      .then((d) => { window.__results.fetchPost = d; })
+      .catch((e) => { window.__results.fetchPostError = String(e); });
+
+    fetch('/redirect?to=%2Fapi%2Fdata.json&code=302')
+      .then((r) => r.json())
+      .then((d) => { window.__results.fetchRedirect = d; })
+      .catch((e) => { window.__results.fetchRedirectError = String(e); });
+
+    fetch('/api/missing.json')
+      .then((r) => ({ ok: r.ok, status: r.status }))
+      .then((d) => { window.__results.fetchNotFound = d; })
+      .catch((e) => { window.__results.fetchNotFoundError = String(e); });
+
+    fetch('/api/cookies/set')
+      .then((r) => r.text())
+      .then(() => fetch('/api/cookies/echo'))
+      .then((r) => r.json())
+      .then((d) => { window.__results.setCookieEcho = d.cookie; })
+      .catch((e) => { window.__results.setCookieError = String(e); });
+  </script>
+</body>
+</html>

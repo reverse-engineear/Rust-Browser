@@ -1,0 +1,329 @@
+//! Phase 1/2 wgpu offscreen prototype probe.
+//!
+//! Build with: `cargo build --release --features wgpu --bin wgpu_probe`
+//! Run:        `./target/release/wgpu_probe --width 320 --height 240 --frames 9`
+//!
+//! Proves real adapter/device creation, offscreen rendered pixels/readback,
+//! resize, device-loss recovery and cleanup on the first available target
+//! platform (Linux Vulkan/lavapipe software adapter in this workspace).
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+struct Args {
+    width: u32,
+    height: u32,
+    frames: usize,
+    out: PathBuf,
+    software: bool,
+    json: bool,
+}
+
+fn parse_args() -> Args {
+    let mut a = Args {
+        width: 320,
+        height: 240,
+        frames: 5,
+        out: PathBuf::from("/tmp/opencode/wgpu_probe.ppm"),
+        software: false,
+        json: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--width" => {
+                if let Some(v) = it.next() {
+                    if let Ok(n) = v.parse::<u32>() {
+                        a.width = n.clamp(16, 4096);
+                    }
+                }
+            }
+            "--height" => {
+                if let Some(v) = it.next() {
+                    if let Ok(n) = v.parse::<u32>() {
+                        a.height = n.clamp(16, 4096);
+                    }
+                }
+            }
+            "--frames" => {
+                if let Some(v) = it.next() {
+                    if let Ok(n) = v.parse::<usize>() {
+                        a.frames = n.clamp(1, 120);
+                    }
+                }
+            }
+            "--out" => {
+                if let Some(v) = it.next() {
+                    a.out = PathBuf::from(v);
+                }
+            }
+            "--software" => a.software = true,
+            "--json" => a.json = true,
+            "--help" | "-h" => {
+                println!("Usage: wgpu_probe [--width N] [--height N] [--frames N] [--out file.ppm] [--software] [--json]");
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+    a
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+#[cfg(not(feature = "wgpu"))]
+fn main() {
+    eprintln!(
+        "wgpu feature is not enabled in this build; rebuild with `cargo build --release --features wgpu --bin wgpu_probe`"
+    );
+    std::process::exit(2);
+}
+
+#[cfg(feature = "wgpu")]
+fn main() {
+    use webengine::display_list::DisplayList;
+    use webengine::renderer::{
+        FrameInfo, Renderer, RendererConfig, RendererStatus,
+    };
+    use webengine::renderer_wgpu::{parse_css_color, probe_info, save_rgba_ppm, WgpuRenderer};
+    use webengine::scene::{BoxKind, BoxMeta, Scene, SceneBox};
+
+    let args = parse_args();
+    let started = Instant::now();
+    let probe = probe_info();
+    if probe.fallback_reason.is_some() {
+        eprintln!(
+            "WGSL_WGPU_PROBE_UNAVAILABLE {}",
+            probe.fallback_reason.unwrap_or_default()
+        );
+        std::process::exit(3);
+    }
+    let mut renderer = WgpuRenderer::new().expect("renderer constructor");
+    let info = renderer
+        .initialize(RendererConfig {
+            width: args.width,
+            height: args.height,
+            scale_factor: 1.0,
+            prefer_software_adapter: args.software,
+            app_name: "rust_browser_wgpu_probe".into(),
+        })
+        .expect("wgpu initialize failed");
+    let init_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    // Deterministic test scene: background + two solid blocks + clipped block.
+    let mut scene = Scene::empty(args.width as f32);
+    scene.height = args.height as f32;
+    scene.background = "#ffffff".into();
+    let base_y = 20.0f32;
+    let make_box = |id: u32, x: f32, y: f32, w: f32, h: f32, bg: &str, clip: Option<[f32; 4]>| {
+        let mut meta = BoxMeta::default();
+        meta.clip = clip;
+        SceneBox {
+            id,
+            dom_id: id,
+            x,
+            y,
+            w,
+            h,
+            opacity: 1.0,
+            tf: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            sticky: false,
+            sticky_top: 0.0,
+            sticky_bottom: 0.0,
+            animation: None,
+            filter: None,
+            clip_path: None,
+            mask_image: None,
+            transition: None,
+            fixed: false,
+            z_index: 0,
+            direction: "ltr".into(),
+            unicode_bidi: "normal".into(),
+            bg_image: None,
+            bg_size: String::new(),
+            bg_position: String::new(),
+            bg_repeat: String::new(),
+            blend_mode: String::new(),
+            bg_blend_mode: String::new(),
+            radius_corners: None,
+            meta,
+            kind: BoxKind::Block {
+                bg: Some(bg.into()),
+                gradient: None,
+                radius: 0.0,
+                border: None,
+                shadow: false,
+            },
+        }
+    };
+    scene.boxes.push(make_box(1, 20.0, base_y, 80.0, 60.0, "#ff0000", None));
+    scene.boxes.push(make_box(2, 140.0, base_y, 80.0, 60.0, "#0000ff", None));
+    scene.boxes.push(make_box(
+        3,
+        100.0,
+        80.0,
+        200.0,
+        140.0,
+        "#00cc00",
+        Some([120.0, 100.0, 150.0, 60.0]),
+    ));
+    let display_list = DisplayList::from_scene(&scene);
+    display_list.validate().expect("valid display list");
+
+    let mut frame_us: Vec<f64> = Vec::new();
+    let mut cpu_us: Vec<f64> = Vec::new();
+    let mut render_us: Vec<f64> = Vec::new();
+    let mut readback_us: Vec<f64> = Vec::new();
+    let mut stats_json = String::new();
+    for i in 0..args.frames {
+        let t = Instant::now();
+        let stats = renderer
+            .render(
+                &display_list,
+                FrameInfo {
+                    frame_index: (i + 1) as u64,
+                    time_ms: t.elapsed().as_secs_f64() * 1000.0,
+                },
+            )
+            .expect("wgpu render failed");
+        frame_us.push(t.elapsed().as_secs_f64() * 1_000_000.0);
+        cpu_us.push(stats.cpu_prepare_us as f64);
+        render_us.push(stats.render_us as f64);
+        readback_us.push(stats.readback_us as f64);
+        if i + 1 == args.frames {
+            stats_json = stats.to_json();
+        }
+    }
+    let (w, h) = renderer.last_size().expect("frame size");
+    let rgba = renderer.last_rgba().expect("frame readback").to_vec();
+    assert_eq!(rgba.len(), (w * h * 4) as usize, "readback byte count");
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    let white = parse_css_color("#ffffff").unwrap();
+    let _ = white;
+    let checks = [
+        ("background", px(2, 2), [255u8, 255, 255, 255]),
+        ("red", px(40, 40), [255, 0, 0, 255]),
+        ("blue", px(160, 40), [0, 0, 255, 255]),
+        ("clip_inside", px(150, 120), [0, 204, 0, 255]),
+        ("clip_outside", px(105, 85), [255, 255, 255, 255]),
+    ];
+    let mut failed = Vec::new();
+    for (name, actual, expected) in checks {
+        if actual != expected {
+            failed.push(format!("{name}: got {actual:?}, expected {expected:?}"));
+        }
+    }
+    if !failed.is_empty() {
+        eprintln!("WGPU_PROBE_PIXEL_FAILURES {:?}", failed);
+        std::process::exit(4);
+    }
+    let mut checksum: u64 = 1469598103934665603;
+    for b in &rgba {
+        checksum ^= *b as u64;
+        checksum = checksum.wrapping_mul(1099511628211);
+    }
+    if let Some(parent) = args.out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    save_rgba_ppm(&args.out, w, h, &rgba).expect("save ppm");
+
+    let present = renderer.present().expect("present offscreen");
+    // Resize validation.
+    let rw = (args.width * 2).min(16384);
+    let rh = (args.height * 2).min(16384);
+    renderer.resize(rw, rh, 1.0).expect("resize");
+    let rstats = renderer
+        .render(
+            &display_list,
+            FrameInfo {
+                frame_index: (args.frames + 1) as u64,
+                time_ms: 0.0,
+            },
+        )
+        .expect("render after resize");
+    let resized_size = renderer.last_size().unwrap_or((0, 0));
+    let resized_ok = resized_size == (rw, rh) && rstats.readback_bytes == (rw * rh * 4) as usize;
+
+    // Simulated device loss + recovery.
+    renderer.simulate_device_lost_for_test();
+    let lost_blocked = renderer
+        .render(&display_list, FrameInfo::default())
+        .is_err()
+        && renderer.poll_status() == RendererStatus::DeviceLost;
+    renderer.recover_device().expect("recover device");
+    let recovered_stats = renderer
+        .render(
+            &display_list,
+            FrameInfo {
+                frame_index: (args.frames + 2) as u64,
+                time_ms: 0.0,
+            },
+        )
+        .expect("render after recovery");
+    let recovered_ok = renderer.poll_status() == RendererStatus::Ready
+        && recovered_stats.readback_bytes == (rw * rh * 4) as usize
+        && renderer.recovery_count() == 1;
+    renderer.shutdown();
+    let shutdown_ok = renderer.poll_status() == RendererStatus::ShuttingDown
+        && renderer.render(&display_list, FrameInfo::default()).is_err();
+
+    frame_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cpu_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    render_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    readback_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = |v: &[f64]| percentile(v, 0.5);
+    let p95 = |v: &[f64]| percentile(v, 0.95);
+    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if args.json {
+        println!(
+            "{{\"ok\":true,\"adapter\":\"{}\",\"backend\":\"{}\",\"deviceType\":\"{}\",\"driver\":\"{}\",\"maxTextureDimension\":{},\"width\":{},\"height\":{},\"frames\":{},\"initMs\":{:.3},\"frameMedianUs\":{:.2},\"frameP95Us\":{:.2},\"cpuMedianUs\":{:.2},\"renderMedianUs\":{:.2},\"readbackMedianUs\":{:.2},\"checksum\":\"{:016x}\",\"ppm\":\"{}\",\"resizedOk\":{},\"lostBlocked\":{},\"recoveredOk\":{},\"shutdownOk\":{},\"totalMs\":{:.2},\"stats\":{}}}",
+            info.adapter_name,
+            info.backend,
+            info.device_type,
+            renderer.adapter_description(),
+            info.capabilities.max_texture_dimension,
+            w,
+            h,
+            args.frames,
+            init_ms,
+            median(&frame_us),
+            p95(&frame_us),
+            median(&cpu_us),
+            median(&render_us),
+            median(&readback_us),
+            checksum,
+            args.out.display(),
+            resized_ok,
+            lost_blocked,
+            recovered_ok,
+            shutdown_ok,
+            total_ms,
+            stats_json
+        );
+    } else {
+        println!("adapter: {}", renderer.adapter_description());
+        println!("backend: {} deviceType: {} maxTextureDimension={}", info.backend, info.device_type, info.capabilities.max_texture_dimension);
+        println!("init: {:.3} ms; frames: {}", init_ms, args.frames);
+        println!("frame: median {:.2} us p95 {:.2} us", median(&frame_us), p95(&frame_us));
+        println!("cpu_prepare: median {:.2} us; render: median {:.2} us; readback: median {:.2} us", median(&cpu_us), median(&render_us), median(&readback_us));
+        println!("pixels: ok (background/red/blue/clipped green) checksum={checksum:016x}");
+        println!("output: {}{}", args.out.display(), if present.presented { " (offscreen readback)" } else { "" });
+        println!("resize: {resized_ok} -> {rw}x{rh}; device_loss_blocked: {lost_blocked}; recovered: {recovered_ok}; shutdown: {shutdown_ok}");
+        println!("total: {:.2} ms", total_ms);
+    }
+    if !(resized_ok && lost_blocked && recovered_ok && shutdown_ok) {
+        eprintln!("WGSL_WGPU_PROBE_FAILED stage validation");
+        std::process::exit(5);
+    }
+    println!("WGSL_WGPU_PROBE_OK");
+}

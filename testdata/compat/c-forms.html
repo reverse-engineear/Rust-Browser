@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat forms and validation</title>
+</head>
+<body>
+  <form id="form" action="/submit" method="get">
+    <label for="name">Name</label>
+    <input id="name" name="name" required value="Ada">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="ada@example.com">
+    <label for="agree">Agree</label>
+    <input id="agree" name="agree" type="checkbox" required checked>
+    <label for="sel">Choice</label>
+    <select id="sel" name="sel">
+      <option value="a">A</option>
+      <option value="b" selected>B</option>
+    </select>
+    <label for="bio">Bio</label>
+    <textarea id="bio" name="bio">hello</textarea>
+    <button id="submit" type="submit">Send</button>
+  </form>
+  <script>
+    window.__results = { engineTag: `boa` };
+    const form = document.getElementById('form');
+    const name = document.getElementById('name');
+    const email = document.getElementById('email');
+    const agree = document.getElementById('agree');
+    const sel = document.getElementById('sel');
+    const bio = document.getElementById('bio');
+
+    const fd = new FormData(form);
+    window.__results.formData = [
+      fd.get('name'),
+      fd.get('email'),
+      fd.get('agree'),
+      fd.get('sel'),
+      fd.get('bio')
+    ].join('|');
+
+    const custom = new FormData();
+    custom.append('a', '1');
+    custom.append('a', '2');
+    custom.set('b', 'x');
+    custom.append('a', '3');
+    window.__results.formDataApi = [
+      custom.get('a'),
+      custom.getAll('a').join(','),
+      custom.has('b'),
+      custom.has('z')
+    ].join('|');
+    custom.delete('a');
+    window.__results.formDataAfterDelete = custom.has('a');
+
+    window.__results.initialValid = [name.checkValidity(), email.checkValidity(), agree.checkValidity()].join('|');
+
+    name.value = '';
+    const invalidEvents = [];
+    name.addEventListener('invalid', () => invalidEvents.push('invalid'));
+    const emptyCheck = name.checkValidity();
+    const emptyMissing = name.validity.valueMissing;
+    const emptyReport = name.reportValidity();
+    const emptyMessage = name.validationMessage;
+    window.__results.emptyValidation = [emptyCheck, emptyMissing, emptyReport, invalidEvents.length, emptyMessage.length > 0].join('|');
+
+    name.value = 'Ok';
+    name.setCustomValidity('custom-bad');
+    window.__results.customValidation = [
+      name.checkValidity(),
+      name.validity.customError,
+      name.validationMessage
+    ].join('|');
+    name.setCustomValidity('');
+
+    email.value = 'not-an-email';
+    window.__results.emailInvalid = [email.checkValidity(), email.validity.typeMismatch].join('|');
+    email.value = 'ok@example.com';
+
+    agree.checked = false;
+    const agreeMissing = agree.checkValidity();
+    agree.checked = true;
+    window.__results.agreeRequired = [agreeMissing, agree.checkValidity()].join('|');
+
+    const selValue = sel.value;
+    sel.value = 'a';
+    const selAfter = sel.value;
+    window.__results.selectValue = selValue + '|' + selAfter + '|' + sel.options.length;
+    window.__results.textareaValue = bio.value;
+  </script>
+</body>
+</html>

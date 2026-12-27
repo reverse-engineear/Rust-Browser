@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CSS Feature Fixture</title>
+<style>
+body { background-color: #ffffff; color: #1f2328; margin: 0px; padding: 12px; }
+h1 { font-size: 22px; color: #0b57d0; margin: 0px 0px 10px 0px; }
+.grid { display: grid; grid-template-columns: 120px 1fr; grid-template-areas: "head head" "side main"; gap: 8px; margin-bottom: 10px; }
+.gh { grid-area: head; background-color: #dbeafe; color: #1e3a8a; padding: 8px; border-radius: 8px; font-weight: bold; }
+.gs { grid-area: side; background-color: #fef3c7; padding: 8px; border-radius: 8px; }
+.gm { grid-area: main; background-color: #dcfce7; padding: 8px; border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+th, td { border: 1px solid #d0d7de; padding: 6px; font-size: 13px; }
+th { background-color: #f6f8fa; }
+.wide { background-color: #eef2ff; }
+.visuals { display: flex; gap: 8px; margin-bottom: 10px; }
+.tile { width: 88px; height: 56px; border-radius: 8px; background-color: #0b57d0; }
+.filtered { filter: grayscale(60%) blur(1px); }
+.masked { background-color: #1f883d; mask-image: linear-gradient(to right, black, transparent); }
+.pulse { width: 88px; height: 56px; border-radius: 8px; background-color: #d97706; animation: pulse 6s linear infinite; }
+@keyframes pulse { from { opacity: 1; } to { opacity: 0.8; } }
+.form { display: flex; gap: 8px; margin-bottom: 10px; }
+.form input { flex: 1; }
+.form button { background-color: #0b57d0; color: #ffffff; border-radius: 16px; padding: 8px 14px; }
+canvas { width: 180px; height: 70px; border: 1px solid #d0d7de; border-radius: 6px; }
+.footer { margin-top: 8px; font-size: 12px; color: #57606a; }
+</style></head>
+<body>
+<h1>CSS Layout + Visual Fixture</h1>
+<div class="grid">
+  <div class="gh">Header Area</div>
+  <div class="gs">Sidebar</div>
+  <div class="gm">Main Area</div>
+</div>
+<table>
+  <tr><th colspan="2">Colspan Header</th><th>Right</th></tr>
+  <tr><td rowspan="2" class="wide">Rowspan 2</td><td>Cell B</td><td>Cell C</td></tr>
+  <tr><td>Cell D</td><td>Cell E</td></tr>
+</table>
+<div class="visuals">
+  <div class="tile filtered"></div>
+  <div class="tile masked"></div>
+  <div class="pulse"></div>
+  <svg width="58" height="56" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="#0b57d0"/><path fill="#ffffff" d="M6 10l3 3 5-6 1 1-6 7-4-4z"/></svg>
+</div>
+<div class="form">
+  <input name="q" type="text" value="grid area" placeholder="Search">
+  <button type="submit">Submit</button>
+</div>
+<canvas id="c" width="180" height="70"></canvas>
+<script>
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+ctx.fillStyle = "#dbeafe"; ctx.fillRect(0, 0, 180, 70);
+ctx.fillStyle = "#0b57d0"; ctx.fillRect(10, 12, 60, 24);
+ctx.fillStyle = "#1f883d"; ctx.fillRect(80, 12, 40, 24);
+ctx.beginPath(); ctx.moveTo(12, 54); ctx.lineTo(120, 54); ctx.strokeStyle = "#1f2328"; ctx.lineWidth = 2; ctx.stroke();
+ctx.fillStyle = "#1f2328"; ctx.font = "12px sans-serif"; ctx.fillText("Canvas 2D", 128, 58);
+</script>
+<div class="footer">Deterministic CSS fixture: grid areas · table spans · filter · mask · animation · SVG · canvas · form</div>
+</body></html>

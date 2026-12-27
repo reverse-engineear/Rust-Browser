@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat dynamic scripts</title>
+</head>
+<body>
+  <div id="out">pending</div>
+  <script>
+    window.__results = {
+      dynamicInline: false,
+      dynamicOnload: false,
+      dynamicOnerror: false,
+      dynamicLoaded: null,
+      dynamicOrder: [],
+      engineTag: `boa`
+    };
+
+    const inline = document.createElement('script');
+    inline.textContent = 'window.__results.dynamicInline = true; window.__results.dynamicOrder.push("inline-appended");';
+    document.head.appendChild(inline);
+
+    const ext = document.createElement('script');
+    ext.src = '/js/dynamic-loaded.js?delay=20';
+    ext.onload = function () {
+      window.__results.dynamicOnload = true;
+      window.__results.dynamicOrder.push('onload');
+      document.getElementById('out').textContent = 'loaded:' + window.__results.dynamicLoaded + '/' + window.__results.dynamicOnload;
+    };
+    ext.onerror = function () {
+      window.__results.extError = true;
+    };
+    document.head.appendChild(ext);
+
+    const bad = document.createElement('script');
+    bad.src = '/js/missing-dynamic.js';
+    bad.onload = function () {
+      window.__results.badLoaded = true;
+    };
+    bad.onerror = function () {
+      window.__results.dynamicOnerror = true;
+      window.__results.dynamicOrder.push('bad-error');
+    };
+    document.head.appendChild(bad);
+  </script>
+</body>
+</html>

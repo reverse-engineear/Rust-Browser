@@ -1,0 +1,13 @@
+analyzer:
+  errors:
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - android/**
+    - windows/**
+    - macos/**
+    - linux/**
+    - ios/**
+linter:
+  rules:
+    - avoid_print

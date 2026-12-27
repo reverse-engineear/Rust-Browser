@@ -1,0 +1,5 @@
+{
+  "message": "wpt-ok",
+  "items": ["a", "b", "c"],
+  "nested": {"ok": true, "answer": 42}
+}

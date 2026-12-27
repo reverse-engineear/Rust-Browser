@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat CSS modern values</title>
+  <style>
+    :root { --gap: 10px; --card: #123456; --text: #223344; }
+    body { margin: 0; font-size: 16px; }
+    .var-card { width: 100px; height: 24px; background-color: var(--card); color: var(--text); border-radius: var(--missing, 7px); }
+    .var-fallback { width: 100px; height: 20px; background-color: var(--nope, #abcdef); }
+    .half { width: 50%; height: 10px; background-color: #111111; }
+    .calc { width: calc(50% + 20px); height: 10px; background-color: #222222; }
+    .calc-px { width: calc(100px + 20px); height: 10px; background-color: #2a3b4c; }
+    .clamp { width: clamp(100px, 80vw, 200px); height: 10px; background-color: #333333; }
+    .rem { width: 2rem; height: 10px; background-color: #444444; }
+    .pct-parent { width: 300px; }
+    .pct { width: 25%; height: 10px; background-color: #555555; }
+    .ar { width: 160px; aspect-ratio: 16/9; background-color: #666666; }
+    .rgb { width: 100px; height: 10px; background-color: rgb(18, 52, 86); }
+    .hsl { width: 100px; height: 10px; background-color: hsl(120, 100%, 25%); }
+    .radius { width: 80px; height: 30px; background-color: #777777; border-radius: 6px 8px 10px 12px; }
+    .opacity { width: 50px; height: 20px; background-color: #888888; opacity: 0.5; }
+    .transform { width: 40px; height: 20px; background-color: #999999; transform: translateX(12px) rotate(45deg); }
+    @media (max-width: 500px) { .mq { width: 100px; height: 10px; background-color: #0a0b0c; } }
+    @media (min-width: 600px) { .mq-no { width: 100px; height: 10px; background-color: #0d0e0f; } }
+    .logical { width: 100px; height: 10px; margin-inline-start: 24px; padding-block: 4px; background-color: #1a2b3c; }
+  </style>
+</head>
+<body>
+  <div class="var-card" id="var-card">var card</div>
+  <div class="var-fallback">fallback</div>
+  <div class="half"></div>
+  <div class="calc"></div>
+  <div class="calc-px"></div>
+  <div class="clamp"></div>
+  <div class="rem"></div>
+  <div class="pct-parent"><div class="pct"></div></div>
+  <div class="ar"></div>
+  <div class="rgb"></div>
+  <div class="hsl"></div>
+  <div class="radius"></div>
+  <div class="opacity"></div>
+  <div class="transform"></div>
+  <div class="mq"></div>
+  <div class="mq-no"></div>
+  <div class="logical"></div>
+</body>
+</html>

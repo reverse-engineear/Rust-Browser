@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: rust-browser
+Source: local repository
+
+Files: *
+Copyright: Rust Browser contributors
+License: Placeholder
+ This is a local prototype packaging metadata placeholder. Add the actual
+ license of the application sources and bundled components before
+ redistribution.
+
+Files: bin/ffmpeg bin/ffprobe
+Copyright: FFmpeg developers
+License: See FFMPEG_NOTICE.txt
+ Bundled FFmpeg binaries are not covered by the application license. See
+ /usr/share/doc/rust-browser/FFMPEG_NOTICE.txt and the FFmpeg license text
+ (LGPL-2.1-or-later or GPL, depending on build configuration).

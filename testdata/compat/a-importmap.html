@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat import map</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "fmt/": "/js/fmt/"
+      }
+    }
+  </script>
+  <script>
+    window.__results = { order: [], importMap: null };
+  </script>
+  <script type="module" src="/js/mod-importmap.js"></script>
+</head>
+<body>
+  <div id="importmap-out">import map pending</div>
+</body>
+</html>

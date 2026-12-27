@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WPT adapter: events and asynchronous tests</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+</head>
+<body>
+<button id="btn" type="button">Click</button>
+<div id="out">idle</div>
+<script>
+async_test(function (t) {
+  var button = document.getElementById('btn');
+  var out = document.getElementById('out');
+  var clicks = 0;
+  button.addEventListener('click', t.step_func(function (event) {
+    clicks++;
+    out.textContent = 'clicked:' + event.type;
+    assert_equals(event.type, 'click');
+  }));
+  button.dispatchEvent(new Event('click', {bubbles: true}));
+  assert_equals(clicks, 1, 'synchronous dispatch invokes listener');
+
+  setTimeout(t.step_func_done(function () {
+    assert_equals(clicks, 1);
+    assert_equals(out.textContent, 'clicked:click');
+  }), 15);
+}, 'addEventListener + dispatchEvent + async_test timer');
+
+test(function () {
+  var target = document.getElementById('out');
+  var seen = null;
+  target.addEventListener('custom', function (event) {
+    seen = event.detail.value;
+  });
+  target.dispatchEvent(new CustomEvent('custom', {detail: {value: 42}}));
+  assert_equals(seen, 42);
+}, 'CustomEvent detail delivery');
+</script>
+</body>
+</html>

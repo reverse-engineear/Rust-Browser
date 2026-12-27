@@ -1,0 +1,86 @@
+:root { color: #1f2328; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: sans-serif; font-size: 16px; background-color: #f6f8fa; color: #1f2328; }
+.hero { padding: 24px 16px; background-color: #dbeafe; text-align: center; border-bottom: 1px solid #bfdbfe; }
+.hero h1 { margin: 0 0 8px 0; font-size: 28px; color: #0b57d0; }
+.hero .lede { margin: 0; font-size: 16px; color: #334155; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 16px; }
+.card { padding: 12px; margin: 0; border: 1px solid #d0d7de; border-radius: 8px; background-color: #ffffff; }
+.card h2 { margin: 0 0 6px 0; font-size: 18px; color: #1b2430; }
+.card p { margin: 0 0 6px 0; line-height: 20px; color: #4b5563; }
+.card .meta { display: flex; gap: 6px; align-items: center; }
+.badge { padding: 2px 8px; border-radius: 999px; background-color: #e0ecff; color: #0b57d0; font-size: 12px; }
+.footer { padding: 16px; text-align: center; color: #6b7280; font-size: 12px; }
+.c0 { color: #0b57d0; }
+.c0 .badge { background-color: #1f883d; color: #ffffff; }
+.c1 { color: #1f883d; }
+.c1 h2 { color: #1f883d; font-size: 18px; }
+.c2 { color: #d1242f; }
+.c2 { border-left: 3px solid #d1242f; }
+.c3 { color: #6639ba; }
+.c3 .meta { justify-content: space-between; }
+.c4 { color: #9a6700; }
+.c4 .badge { background-color: #1b2430; color: #ffffff; }
+.c5 { color: #1b2430; }
+.c5 h2 { color: #1b2430; font-size: 18px; }
+.c6 { color: #0969da; }
+.c6 { border-left: 3px solid #0969da; }
+.c7 { color: #8250df; }
+.c7 .meta { justify-content: space-between; }
+.c8 { color: #0b57d0; }
+.c8 .badge { background-color: #1f883d; color: #ffffff; }
+.c9 { color: #1f883d; }
+.c9 h2 { color: #1f883d; font-size: 18px; }
+.c10 { color: #d1242f; }
+.c10 { border-left: 3px solid #d1242f; }
+.c11 { color: #6639ba; }
+.c11 .meta { justify-content: space-between; }
+.c12 { color: #9a6700; }
+.c12 .badge { background-color: #1b2430; color: #ffffff; }
+.c13 { color: #1b2430; }
+.c13 h2 { color: #1b2430; font-size: 18px; }
+.c14 { color: #0969da; }
+.c14 { border-left: 3px solid #0969da; }
+.c15 { color: #8250df; }
+.c15 .meta { justify-content: space-between; }
+.c16 { color: #0b57d0; }
+.c16 .badge { background-color: #1f883d; color: #ffffff; }
+.c17 { color: #1f883d; }
+.c17 h2 { color: #1f883d; font-size: 18px; }
+.c18 { color: #d1242f; }
+.c18 { border-left: 3px solid #d1242f; }
+.c19 { color: #6639ba; }
+.c19 .meta { justify-content: space-between; }
+.c20 { color: #9a6700; }
+.c20 .badge { background-color: #1b2430; color: #ffffff; }
+.c21 { color: #1b2430; }
+.c21 h2 { color: #1b2430; font-size: 18px; }
+.c22 { color: #0969da; }
+.c22 { border-left: 3px solid #0969da; }
+.c23 { color: #8250df; }
+.c23 .meta { justify-content: space-between; }
+.c24 { color: #0b57d0; }
+.c24 .badge { background-color: #1f883d; color: #ffffff; }
+.c25 { color: #1f883d; }
+.c25 h2 { color: #1f883d; font-size: 18px; }
+.c26 { color: #d1242f; }
+.c26 { border-left: 3px solid #d1242f; }
+.c27 { color: #6639ba; }
+.c27 .meta { justify-content: space-between; }
+.c28 { color: #9a6700; }
+.c28 .badge { background-color: #1b2430; color: #ffffff; }
+.c29 { color: #1b2430; }
+.c29 h2 { color: #1b2430; font-size: 18px; }
+.c30 { color: #0969da; }
+.c30 { border-left: 3px solid #0969da; }
+.c31 { color: #8250df; }
+.c31 .meta { justify-content: space-between; }
+.c32 { color: #0b57d0; }
+.c32 .badge { background-color: #1f883d; color: #ffffff; }
+.c33 { color: #1f883d; }
+.c33 h2 { color: #1f883d; font-size: 18px; }
+.c34 { color: #d1242f; }
+.c34 { border-left: 3px solid #d1242f; }
+.c35 { color: #6639ba; }
+.c35 .meta { justify-content: space-between; }

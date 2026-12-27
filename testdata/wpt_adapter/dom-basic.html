@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WPT adapter: DOM basics</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+</head>
+<body>
+<div id="host"></div>
+<script>
+test(function () {
+  var host = document.getElementById('host');
+  assert_exists(host, 'host element exists');
+  assert_equals(host.tagName.toLowerCase(), 'div');
+
+  var p = document.createElement('p');
+  p.id = 'added';
+  p.textContent = 'hello wpt';
+  p.setAttribute('data-role', 'note');
+  host.appendChild(p);
+
+  var found = document.querySelector('#host p#added');
+  assert_exists(found, 'appended paragraph found by selector');
+  assert_equals(found.textContent, 'hello wpt');
+  assert_equals(found.getAttribute('data-role'), 'note');
+}, 'DOM createElement/appendChild/querySelector/textContent');
+
+test(function () {
+  var host = document.getElementById('host');
+  host.innerHTML = '<span class="badge">new</span><span class="badge">hot</span>';
+  var badges = document.querySelectorAll('#host .badge');
+  assert_equals(badges.length, 2);
+  assert_array_equals([badges[0].textContent, badges[1].textContent], ['new', 'hot']);
+}, 'DOM innerHTML parsing and querySelectorAll');
+</script>
+</body>
+</html>

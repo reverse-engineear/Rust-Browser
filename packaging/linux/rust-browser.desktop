@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rust Browser
+GenericName=Web Browser
+Comment=Flutter shell with an embedded Rust browser engine and FFmpeg media backend
+Exec=rust-browser %U
+Icon=rust-browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+StartupWMClass=com.example.rust_browser
+MimeType=text/html;text/plain;x-scheme-handler/http;x-scheme-handler/https;

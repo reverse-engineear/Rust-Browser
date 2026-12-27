@@ -1,0 +1,44 @@
+.row { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+.col { display: flex; flex-direction: column; gap: 4px; }
+.wide { grid-column: span 2; }
+.full { grid-column: 1 / -1; }
+.muted { opacity: 0.72; }
+.center { text-align: center; }
+.mono { font-family: monospace; letter-spacing: 0.2px; }
+.button { display: inline-block; padding: 8px 12px; border-radius: 6px; background-color: #0b57d0; color: #ffffff; text-decoration: none; }
+.button.secondary { background-color: #e5e7eb; color: #1f2328; }
+a { color: #0b57d0; text-decoration: underline; }
+img, svg { max-width: 100%; }
+canvas { display: block; }
+.g0 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0px; }
+.g1 { padding: 5px; margin: 1px; }
+.g2 { border: 1px solid #9a6700; border-radius: 2px; }
+@media (min-width: 640px) { .g3 { padding: 3px; } }
+.g4 .meta { color: #0969da; }
+.g5 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+.g6 { padding: 10px; margin: 1px; }
+.g7 { border: 1px solid #1f883d; border-radius: 7px; }
+@media (min-width: 640px) { .g8 { padding: 8px; } }
+.g9 .meta { color: #6639ba; }
+.g10 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+.g11 { padding: 7px; margin: 1px; }
+.g12 { border: 1px solid #0969da; border-radius: 2px; }
+@media (min-width: 640px) { .g13 { padding: 4px; } }
+.g14 .meta { color: #0b57d0; }
+.g15 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px; }
+.g16 { padding: 4px; margin: 1px; }
+.g17 { border: 1px solid #6639ba; border-radius: 7px; }
+@media (min-width: 640px) { .g18 { padding: 0px; } }
+.g19 .meta { color: #1b2430; }
+.g20 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px; }
+.g21 { padding: 9px; margin: 1px; }
+.g22 { border: 1px solid #0b57d0; border-radius: 2px; }
+@media (min-width: 640px) { .g23 { padding: 5px; } }
+.g24 .meta { color: #d1242f; }
+.g25 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; }
+.g26 { padding: 6px; margin: 1px; }
+.g27 { border: 1px solid #1b2430; border-radius: 7px; }
+@media (min-width: 640px) { .g28 { padding: 1px; } }
+.g29 .meta { color: #8250df; }
+.g30 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0px; }
+.g31 { padding: 11px; margin: 1px; }

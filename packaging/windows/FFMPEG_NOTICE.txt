@@ -1,0 +1,25 @@
+FFmpeg bundling notice (PLACEHOLDER — review before redistribution)
+====================================================================
+
+Rust Browser invokes `ffmpeg.exe` and `ffprobe.exe` as subprocesses for media
+decoding, probing, HLS and DRM/CENC operations.
+
+The Windows packaging script copies ffmpeg.exe/ffprobe.exe from FFMPEG_DIR (or
+PATH) beside rust_browser.exe when present. These binaries are NOT part of this
+repository and may have been built with different codecs and license options.
+
+Before distributing a bundle publicly:
+1. Record the exact FFmpeg build/version (`ffmpeg -version`) and its
+   `configuration:` line.
+2. Verify the license of the specific build you ship:
+   - LGPL-2.1-or-later builds are redistributable if license notices and
+     source/relinkable-object obligations are satisfied.
+   - GPL builds (e.g. enabled x264/x265) require releasing the whole combined
+     work under GPL-compatible terms.
+3. Include the upstream FFmpeg COPYING.LGPLv2.1 / COPYING.GPLv2 license text
+   and corresponding source or written offer as required by that license.
+4. Replace this placeholder with the actual notices and source offer for the
+   binaries you ship.
+
+If no ffmpeg.exe/ffprobe.exe is bundled, the application requires FFmpeg to be
+installed and available on PATH (or the user can set FFMPEG_DIR for packaging).

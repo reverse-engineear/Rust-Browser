@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WPT adapter: synchronous assertions</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+</head>
+<body>
+<script>
+test(function () {
+  assert_equals(1 + 1, 2, 'addition');
+  assert_not_equals('a', 'b', 'inequality');
+  assert_true(Math.max(1, 2) === 2, 'assert_true');
+  assert_false(false, 'assert_false');
+  assert_array_equals([1, 2, 3], [1, 2, 3], 'array equality');
+  assert_object_equals({a: 1, b: 'two'}, {a: 1, b: 'two'}, 'object equality');
+  assert_less_than(1, 2, 'less than');
+  assert_greater_than(2, 1, 'greater than');
+  assert_approx_equals(1.0001, 1, 0.001, 'approx');
+  assert_in_array('b', ['a', 'b', 'c'], 'in array');
+  assert_regexp_match('wpt-runner', /^wpt-/, 'regexp match');
+  assert_exists({x: 1}, 'exists');
+  assert_own_property({x: 1}, 'x', 'own property');
+  assert_throws_js(TypeError, function () { null.value; }, 'assert_throws_js');
+  assert_unreached; // referenceable without throwing until invoked
+}, 'synchronous assertion API');
+
+test(function () {
+  var failedAsExpected = false;
+  try {
+    assert_equals(2 + 2, 5, 'intentional inner mismatch');
+  } catch (error) {
+    failedAsExpected = error.name === 'AssertionError';
+  }
+  assert_true(failedAsExpected, 'assert_equals throws AssertionError on mismatch');
+  var error = assert_throws_js(RangeError, function () { throw new RangeError('boom'); });
+  assert_equals(error.message, 'boom');
+}, 'assertion failure is an expected throw (pass/fail mechanism)');
+</script>
+</body>
+</html>

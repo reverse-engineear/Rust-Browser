@@ -1,0 +1,5 @@
+{
+  "expectedFailures": {
+    "fail-example.html": "Intentional negative fixture: verifies failing tests are reported while expected failures do not fail the smoke run"
+  }
+}

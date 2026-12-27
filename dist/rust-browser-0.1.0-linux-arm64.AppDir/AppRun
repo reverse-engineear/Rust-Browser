@@ -1,0 +1,6 @@
+#!/bin/sh
+# AppImage entry point.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export APPDIR="${APPDIR:-$HERE}"
+exec "$HERE/usr/bin/rust-browser" "$@"

@@ -1,0 +1,20 @@
+name: rust_browser
+description: "Flutter shell with an embedded Rust browser-engine core and an FFmpeg-backed custom player."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/canvas_quad.frag

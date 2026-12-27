@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>Compat RTL and complex scripts</title>
+  <style>
+    body { margin: 0; font-size: 16px; }
+    .rtl-box { direction: rtl; text-align: start; font-size: 20px; color: #112233; }
+    .ltr-box { direction: ltr; text-align: start; font-size: 18px; }
+    .auto-box { font-size: 18px; }
+    .bn { font-family: 'Noto Sans Bengali', sans-serif; }
+    .ar { font-family: 'Noto Naskh Arabic', serif; }
+  </style>
+</head>
+<body>
+  <div id="rtl" class="rtl-box ar" dir="rtl">مرحبا بالعالم</div>
+  <div id="bn" class="ltr-box bn" lang="bn">বাংলা লেখা পরীক্ষা</div>
+  <div id="auto-ar" class="auto-box ar" dir="rtl">العربية تلقائي</div>
+  <div id="mixed" dir="rtl">Hello مرحبا 123</div>
+  <div id="inherit-parent" dir="rtl"><span>InheritedRtlChild</span></div>
+  <div id="he" dir="rtl">שלום עולם</div>
+  <script>
+    window.__results = { engineTag: `boa` };
+    const rtl = document.getElementById('rtl');
+    window.__results.dir = rtl.getAttribute('dir');
+    window.__results.htmlDir = document.documentElement.getAttribute('dir');
+    window.__results.lang = document.documentElement.getAttribute('lang');
+    window.__results.rtlText = rtl.textContent;
+    window.__results.bnText = document.getElementById('bn').textContent;
+    window.__results.heText = document.getElementById('he').textContent;
+  </script>
+</body>
+</html>

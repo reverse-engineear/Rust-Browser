@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat URL and JSON APIs</title>
+</head>
+<body>
+  <div id="api-root">web apis</div>
+  <script>
+    window.__results = {
+      promiseChain: false,
+      timerFired: false,
+      engineTag: `boa`
+    };
+
+    const u = new URL('https://example.test:8443/a/b?x=1&y=two#frag');
+    const p = new URLSearchParams('a=1&b=2&a=3');
+    const initialA = p.get('a');
+    const allA = p.getAll('a').join(',');
+    p.set('b', 'two words');
+    p.append('c', 'hello world');
+    const pString = p.toString();
+    const reparsed = new URLSearchParams(pString);
+
+    const rel = new URL('../other/path?k=v', u.href);
+    rel.searchParams.set('k', 'z');
+    rel.searchParams.append('extra', '1');
+
+    const parsed = JSON.parse('{"n":42,"ok":true,"list":[1,2,3],"nested":{"name":"Ada"}}');
+    const roundTrip = JSON.parse(JSON.stringify(parsed));
+
+    window.__results.url = {
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port,
+      pathname: u.pathname,
+      search: u.search,
+      hash: u.hash,
+      origin: u.origin,
+      searchX: u.searchParams.get('x'),
+      relHref: rel.href,
+      relPath: rel.pathname,
+      relK: rel.searchParams.get('k'),
+      relExtra: rel.searchParams.get('extra')
+    };
+    window.__results.params = {
+      initialA: initialA,
+      allA: allA,
+      b: p.get('b'),
+      c: p.get('c'),
+      hasA: p.has('a'),
+      hasZ: p.has('z'),
+      reparsedB: reparsed.get('b'),
+      reparsedC: reparsed.get('c'),
+      toString: pString
+    };
+    window.__results.json = {
+      n: roundTrip.n,
+      ok: roundTrip.ok,
+      list: roundTrip.list.join(','),
+      name: roundTrip.nested.name
+    };
+    window.__results.encoding = encodeURIComponent('a b&c=d') + '|' + decodeURIComponent('a%20b%26c');
+
+    Promise.resolve(1)
+      .then((v) => v + 1)
+      .then((v) => {
+        if (v === 2) window.__results.promiseChain = true;
+      });
+
+    setTimeout(() => { window.__results.timerFired = true; }, 5);
+  </script>
+</body>
+</html>

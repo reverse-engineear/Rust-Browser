@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat DOM APIs</title>
+</head>
+<body>
+  <div id="root" class="a b" data-user-id="42">
+    <p id="p1" class="x">one <span id="inner">inner</span></p>
+    <p id="p2">two</p>
+  </div>
+  <div id="box"><span id="old">old</span></div>
+  <div id="rc"><i>old</i></div>
+  <div id="adj"><span id="anchor">A</span></div>
+  <div id="ap"></div>
+  <script>
+    window.__results = { engineTag: `boa` };
+    const root = document.getElementById('root');
+    const p1 = document.getElementById('p1');
+    const p2 = document.getElementById('p2');
+    const inner = document.getElementById('inner');
+
+    window.__results.matches = [p1.matches('.x'), p1.matches('p#p1'), inner.matches('div')].join('|');
+    window.__results.closest = [
+      inner.closest('.x') === p1,
+      inner.closest('#root') === root,
+      inner.closest('article') === null
+    ].join('|');
+    window.__results.contains = [root.contains(p1), p1.contains(root), root.contains(inner)].join('|');
+
+    const deep = root.cloneNode(true);
+    const shallow = root.cloneNode(false);
+    deep.setAttribute('data-copy', 'yes');
+    deep.querySelector('#p2').textContent = 'changed-copy';
+    window.__results.clone = {
+      deepDifferent: deep !== root,
+      deepId: deep.id,
+      deepClass: deep.className,
+      deepP1: deep.querySelector('#p1') ? deep.querySelector('#p1').textContent : null,
+      deepP1Different: deep.querySelector('#p1') !== p1,
+      shallowId: shallow.id,
+      shallowData: shallow.getAttribute('data-user-id'),
+      shallowHasP1: shallow.querySelector('#p1') !== null,
+      originalP2: p2.textContent,
+      copyP2: deep.querySelector('#p2').textContent
+    };
+
+    const box = document.getElementById('box');
+    const old = document.getElementById('old');
+    const outerBefore = old.outerHTML;
+    old.outerHTML = '<b id="new">new</b>';
+    window.__results.outer = {
+      before: outerBefore,
+      afterText: box.querySelector('#new') ? box.querySelector('#new').textContent : null,
+      oldGone: box.querySelector('#old') === null,
+      html: box.innerHTML
+    };
+
+    const adj = document.getElementById('adj');
+    const anchor = document.getElementById('anchor');
+    anchor.insertAdjacentHTML('beforebegin', '<i id="bb">BB</i>');
+    anchor.insertAdjacentHTML('afterbegin', '<u id="ab">AB</u>');
+    anchor.insertAdjacentHTML('beforeend', '<em id="be">BE</em>');
+    anchor.insertAdjacentHTML('afterend', '<b id="ae">AE</b>');
+    window.__results.adjacent = {
+      text: adj.textContent,
+      bb: adj.querySelector('#bb') !== null,
+      ab: adj.querySelector('#ab') !== null,
+      be: adj.querySelector('#be') !== null,
+      ae: adj.querySelector('#ae') !== null,
+      anchorText: anchor.textContent
+    };
+
+    const rc = document.getElementById('rc');
+    rc.replaceChildren('x', document.createElement('u'));
+    window.__results.replaceChildren = {
+      text: rc.textContent,
+      oldGone: rc.querySelector('i') === null,
+      hasU: rc.querySelector('u') !== null
+    };
+  </script>
+</body>
+</html>

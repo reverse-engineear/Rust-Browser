@@ -1,0 +1,16 @@
+Package: rust-browser
+Version: @VERSION@
+Section: net
+Priority: optional
+Architecture: @ARCH@
+Installed-Size: @INSTALLED_SIZE@
+Depends: libgtk-3-0, ffmpeg
+Maintainer: Rust Browser Maintainers <maintainers@example.invalid>
+Homepage: https://example.invalid/rust-browser
+Description: Flutter shell with an embedded Rust browser engine
+ Rust Browser is a Flutter Linux desktop shell backed by an embedded Rust
+ browser engine (libwebengine) and an FFmpeg-backed media player.
+ .
+ This package bundles the Flutter desktop runtime, libwebengine.so and
+ bundled ffmpeg/ffprobe binaries when available at packaging time. Review
+ /usr/share/doc/rust-browser/FFMPEG_NOTICE.txt before redistribution.

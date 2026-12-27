@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat document.write</title>
+</head>
+<body>
+  <div id="before">before-write</div>
+  <script>
+    window.__results = { wroteInlineScript: false, wroteMarker: false, engineTag: `boa` };
+    document.write('<p id="dw1">written-by-document-write</p>');
+    document.write('<span id="dw2">second-write</span>');
+    document.write('<script>window.__results.wroteInlineScript = true; window.__results.wroteMarker = true;<\/script>');
+  </script>
+  <div id="after">after-write</div>
+</body>
+</html>

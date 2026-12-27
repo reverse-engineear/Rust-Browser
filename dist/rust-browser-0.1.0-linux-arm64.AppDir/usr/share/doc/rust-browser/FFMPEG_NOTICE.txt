@@ -1,0 +1,29 @@
+FFmpeg bundling notice (PLACEHOLDER — review before redistribution)
+====================================================================
+
+Rust Browser invokes the `ffmpeg` and `ffprobe` command-line tools as
+subprocesses for media decoding, probing, HLS and DRM/CENC operations.
+
+The release packaging scripts copy `ffmpeg` and `ffprobe` from the build host
+into the application bundle when available (disable with BUNDLE_FFMPEG=0 on
+Linux, or leave FFMPEG_DIR unset on Windows). Those binaries are NOT part of
+this repository and may have been built with different codecs and license
+options.
+
+Before distributing a bundle publicly:
+1. Record the exact FFmpeg build/version (`ffmpeg -version`) and its
+   `configuration:` line.
+2. Verify the license of the specific build you ship:
+   - LGPL-2.1-or-later builds are redistributable if license notices and
+     source/relinkable-object obligations are satisfied.
+   - GPL builds (e.g. enabled x264/x265) require releasing the whole
+     combined work under GPL-compatible terms.
+   - Some codecs/patents may have additional restrictions in your jurisdiction.
+3. Include the upstream FFmpeg COPYING.LGPLv2.1 / COPYING.GPLv2 license text
+   and corresponding source or written offer as required by that license.
+4. Replace this placeholder with the actual notices for the binaries you ship.
+
+On Android, an `ffmpeg`/`ffprobe` host executable cannot simply be copied from
+the build machine; supply Android arm64-v8a libraries/binaries via
+FFMPEG_ANDROID_DIR and review their license and packaging integration
+separately.

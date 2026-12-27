@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat DOM events</title>
+</head>
+<body>
+  <div id="outer">
+    <div id="inner">
+      <button id="btn" type="button">Click target</button>
+    </div>
+  </div>
+  <button id="once-btn" type="button">Once</button>
+  <a id="link" href="/somewhere">Link</a>
+  <button id="stop-btn" type="button">Stop</button>
+  <script>
+    window.__results = { log: [], once: 0, prevented: false, dispatchReturn: true, detail: null, stopLog: [], engineTag: `boa` };
+
+    const outer = document.getElementById('outer');
+    const inner = document.getElementById('inner');
+    const btn = document.getElementById('btn');
+
+    outer.addEventListener('click', (e) => { window.__results.log.push('outer-capture:' + e.eventPhase); }, true);
+    inner.addEventListener('click', (e) => { window.__results.log.push('inner-capture:' + e.eventPhase); }, { capture: true });
+    btn.addEventListener('click', (e) => {
+      window.__results.log.push('target:' + e.eventPhase + ':' + (e.target === btn) + ':' + (e.currentTarget === btn));
+    });
+    inner.addEventListener('click', (e) => { window.__results.log.push('inner-bubble:' + e.eventPhase); });
+    outer.addEventListener('click', (e) => { window.__results.log.push('outer-bubble:' + e.eventPhase); });
+
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    const onceBtn = document.getElementById('once-btn');
+    onceBtn.addEventListener('click', () => { window.__results.once++; }, { once: true });
+    onceBtn.click();
+    onceBtn.click();
+
+    const link = document.getElementById('link');
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.__results.prevented = e.defaultPrevented;
+    });
+    window.__results.dispatchReturn = link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    outer.addEventListener('custom-hit', (e) => {
+      window.__results.detail = e.detail && e.detail.answer;
+    });
+    btn.dispatchEvent(new CustomEvent('custom-hit', { bubbles: true, detail: { answer: 42 } }));
+
+    const stopOuter = document.createElement('div');
+    const stopInner = document.createElement('div');
+    const stopBtn = document.getElementById('stop-btn');
+    stopInner.appendChild(stopBtn);
+    stopOuter.appendChild(stopInner);
+    document.body.appendChild(stopOuter);
+    stopOuter.addEventListener('click', () => window.__results.stopLog.push('outer'));
+    stopInner.addEventListener('click', () => window.__results.stopLog.push('inner'));
+    stopBtn.addEventListener('click', (e) => {
+      window.__results.stopLog.push('target');
+      e.stopPropagation();
+    });
+    stopBtn.click();
+  </script>
+</body>
+</html>

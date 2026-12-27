@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat module execution order</title>
+  <script>
+    window.__results = { order: [] };
+    const mark = (value) => window.__results.order.push(value);
+    mark('classic-head');
+    document.addEventListener('DOMContentLoaded', () => mark('DOMContentLoaded'));
+  </script>
+  <script type="module" src="/js/mod-main.js"></script>
+</head>
+<body>
+  <div id="order-root">module order fixture</div>
+  <script>mark('classic-after');</script>
+</body>
+</html>

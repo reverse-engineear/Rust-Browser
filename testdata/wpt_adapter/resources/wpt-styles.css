@@ -1,0 +1,7 @@
+#box.styled {
+  display: block;
+  color: #112233;
+  background-color: #ddeeff;
+  width: 120px;
+  height: 40px;
+}

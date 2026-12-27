@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WPT adapter: fetch and promises</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+</head>
+<body>
+<div id="out">pending</div>
+<script>
+promise_test(function () {
+  return fetch('/resources/wpt-data.json')
+    .then(function (response) {
+      assert_true(response.ok, 'response.ok');
+      assert_equals(response.status, 200);
+      return response.json();
+    })
+    .then(function (data) {
+      assert_equals(data.message, 'wpt-ok');
+      assert_equals(data.items.length, 3);
+      assert_equals(data.items[1], 'b');
+      assert_equals(data.nested.answer, 42);
+      document.getElementById('out').textContent = 'fetched';
+    });
+}, 'fetch() JSON resolves and parses inside promise_test');
+
+promise_test(function () {
+  return Promise.resolve(41)
+    .then(function (value) { return value + 1; })
+    .then(function (value) {
+      assert_equals(value, 42);
+      return promise_rejects_js(null, TypeError, Promise.reject(new TypeError('expected')));
+    });
+}, 'promise chain and promise_rejects_js');
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Compat CSS selectors</title>
+  <style>
+    body { margin: 0; }
+    .target { display: block; height: 12px; }
+    :is(.is-a, .is-b) { color: #ff0000; }
+    :where(.where-target) { background-color: #00aa00; }
+    .x:not(.skip) { background-color: #0000ff; height: 12px; }
+    .has-parent:has(> .has-child) { background-color: #aa0000; height: 12px; }
+    [data-role="btn"] { background-color: #123456; height: 12px; }
+    [data-tag^="pre"] { background-color: #234567; height: 12px; }
+    [data-tag$="end"] { background-color: #345678; height: 12px; }
+    [data-tag*="mid"] { background-color: #456789; height: 12px; }
+    ul li:first-child { color: #008800; }
+    ul li:nth-child(2) { background-color: #654321; height: 12px; }
+    h1 + p { color: #aa00aa; }
+    h1 ~ span { color: #00aaaa; }
+    :root { --root-color: #556677; }
+    .root-var { color: var(--root-color); }
+  </style>
+</head>
+<body>
+  <div class="target where-target">where target</div>
+  <span class="is-a">IS-A</span>
+  <span class="is-b">IS-B</span>
+  <div class="x target">not x</div>
+  <div class="x skip target">skip</div>
+  <div class="has-parent target"><span class="has-child">child</span></div>
+  <div class="has-parent target"><span>no child class</span></div>
+  <div data-role="btn" class="target">role btn</div>
+  <div data-tag="prefix-value" class="target">prefix</div>
+  <div data-tag="value-end" class="target">suffix</div>
+  <div data-tag="some-mid-value" class="target">middle</div>
+  <ul>
+    <li>FirstItem</li>
+    <li>SecondItem</li>
+    <li>ThirdItem</li>
+  </ul>
+  <h1>SiblingHeading</h1>
+  <p>AdjacentParagraph</p>
+  <span>SiblingSpan</span>
+  <span class="root-var">RootVarText</span>
+</body>
+</html>
