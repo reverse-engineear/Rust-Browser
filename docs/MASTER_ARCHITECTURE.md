@@ -89,14 +89,18 @@ scroll sync, extension rules). The Dart bridge is
 ### Tests/scripts
 
 - `engine/tests/fuzz_smoke.rs` (300 malformed cases + targeted edges)
-- `app/test/` (80 Dart test files; most recent verified run: 1105 tests passed)
+- `app/test/` (87 Dart test files; most recent verified run: 1180 tests passed)
 - `app/tool/`: `conformance_test.dart` (63 checks), `wpt_suite.dart` (52
-  project micro-tests — **not** upstream Web Platform Tests), `compat_suite.dart`
-  (21 cases / 84 checks), `live_smoke.dart`, `perf_budget.dart`,
-  `a11y_audit.dart`, `browser_mcp_server.dart`, `bench_suite.dart` (phase work)
+  project micro-tests — **not** upstream Web Platform Tests),
+  `wpt_runner.dart` (WPT-style HTML/testharness runner; local adapter fixtures
+  only), `compat_suite.dart` (21 cases / 84 checks), `live_smoke.dart`,
+  `perf_budget.dart`, `a11y_audit.dart`, `browser_mcp_server.dart`,
+  `bench_suite.dart` (phase work; incomplete)
 - `scripts/`: screenshot regression, sandbox demo, packaging, build scripts,
   static plugin checks (`check_cdm_plugins.sh`, `check_webview_plugins.sh`,
-  `check_mse_plugins.sh`, `check_keystore_plugins.sh`)
+  `check_mse_plugins.sh`, `check_keystore_plugins.sh`,
+  `check_gpu_surface_linux.sh`), `fetch_wpt_subset.sh` (downloads WPT subsets
+  only; does not run them)
 - `.github/workflows/build.yml`: Linux, Windows, Android jobs (Linux build is
   reproducible in this environment; Windows/Android jobs are CI definitions and
   have not been executed on real hosts in this workspace).
@@ -117,8 +121,10 @@ scroll sync, extension rules). The Dart bridge is
    transforms, scroll/sticky transforms, tile/dynamic layer partitions; Flutter
    paints boxes with `ScenePainter`/`CustomPainter`, `canvas_painter.dart`, and
    interactive overlays/forms/semantics. `RepaintBoundary`, Flutter Impeller/
-   Skia GPU rasterization and image cache do the actual pixels; **the browser
-   engine itself does not currently own a GPU renderer or GPU surface**.
+   Skia GPU rasterization and image cache do the actual pixels; production page
+   rendering still uses Flutter. An optional feature-gated Rust `wgpu` offscreen
+   pipeline (`renderer_wgpu.rs`) and Linux `FlPixelBufferTexture` readback
+   plugin exist but are not wired into default `HomePage` painting.
 6. Video/media frames are painted by Flutter overlays/cards (FFmpeg decoded
    RGBA or native MSE frame surface); Canvas 2D/WebGL/WebGPU commands can use
    the software rasterizer or a Flutter FragmentProgram/ImageShader GPU helper.
@@ -213,7 +219,11 @@ WEBENGINE_LIB=../engine/target/release/libwebengine.so \
   dart run tool/wpt_suite.dart
 WEBENGINE_LIB=../engine/target/release/libwebengine.so \
   dart run tool/compat_suite.dart
+WEBENGINE_LIB=../engine/target/release/libwebengine.so \
+  dart run tool/wpt_runner.dart --wpt-dir ../testdata/wpt_adapter
+bash ../scripts/check_gpu_surface_linux.sh
 bash ../scripts/screenshot_suite.sh
+( cd ../engine && cargo test --features wgpu --lib --test wgpu_proto )
 ```
 
 ## 7. Phased roadmap (summary)
@@ -247,8 +257,8 @@ bash ../scripts/screenshot_suite.sh
   licensing evaluation (Boa current: interpreter, no JIT; fastest path to
   correctness for now, performance work continues in phase tasks).
 - Do not claim Chromium/Gecko feature parity from project checklist counts;
-  this repository still lacks full standards conformance evidence, a GPU
-  browser renderer, real multi-process isolation and device-verified platform
-  media/DRM.
+  this repository still lacks full standards conformance evidence, a default
+  GPU browser renderer/presentation path, real multi-process isolation and
+  device-verified platform media/DRM.
 - Do not regress the existing Flutter renderer or scene JSON consumers while
   introducing the renderer abstraction/wgpu prototype.

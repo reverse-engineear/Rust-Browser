@@ -112,13 +112,23 @@ conformance evidence.
   trait, `FlutterSceneBackend` adapter and additive FFI/dart bridge
   (`renderer_bridge.dart`) with runtime selection (`flutter`/`wgpu`) and honest
   fallback.
-- Phase 1/2 prototype: real wgpu Vulkan offscreen rendering on the available
-  lavapipe CPU adapter — verified pixels/readback, resize, device-loss recovery
-  and cleanup; PPM/PNG output and timings are recorded in
-  `docs/RENDERER_MIGRATION_PLAN.md`. It does **not** yet render text/images/
-  gradients/SVG or present to a Flutter/OS GPU surface.
+- Phase 2 offscreen graphics pipeline (partial): feature-gated `renderer_wgpu`
+  now renders SDF rounded rects/borders, gradients, shadows, opacity/blend
+  modes, clips, transforms, triangle/basic SVG paths and RGBA textures with
+  batching/caps/resize/device-loss recovery, verified by 9 unit + 3 integration
+  tests and a release probe on the lavapipe CPU adapter (checksum
+  `70815ca9ba1c1e4b`, frame median 8.26 ms, readback 7.36 ms). Separate
+  `text_engine`, `image_cache` and `path_tessellator` modules pass 6/21/9 tests
+  but are **not yet integrated** into renderer draw commands; text boxes still
+  paint background only, with no filters/masks/layers or platform surface.
+- Phase 3 Linux readback-to-`FlPixelBufferTexture` plugin passes 178 static
+  checks (not live-tested on X11/Wayland, not zero-copy, not wired into
+  `HomePage`); Phase 4 `LayoutCache` revision/dirty tracking has 5 passing
+  tests but still invalidates whole documents; Phase 5 WPT-style runner passes
+  17 Flutter tests and local 7-file/12-test fixtures (11 pass, 1 expected fail,
+  1 unsupported), not upstream WPT.
 - Keep the Flutter renderer operational until wgpu passes visual regression,
-  text shaping, platform texture integration and performance gates.
+  text shaping integration, platform texture and performance gates.
 
 ## Known limitations (honest summary)
 
@@ -133,5 +143,7 @@ conformance evidence.
 - Real platform CDM binaries/certificates (Widevine L1/L3, FairPlay, PlayReady
   sealed), hardware media surfaces, Windows/Android host builds and on-device
   accessibility audit remain external/unverified.
-- The wgpu prototype is offscreen CPU-adapter proof, not production GPU
-  rendering or a Chromium/Gecko competitor yet.
+- The wgpu path is offscreen CPU-adapter proof (offscreen readback dominates
+  frame time); text/image/path modules are not integrated and platform surface
+  integration is not live-tested. It is not production GPU rendering or a
+  Chromium/Gecko competitor yet.

@@ -1,11 +1,14 @@
-//! Phase 1/2 wgpu offscreen prototype probe.
+//! Phase 1/2 wgpu offscreen renderer probe.
 //!
 //! Build with: `cargo build --release --features wgpu --bin wgpu_probe`
 //! Run:        `./target/release/wgpu_probe --width 320 --height 240 --frames 9`
 //!
 //! Proves real adapter/device creation, offscreen rendered pixels/readback,
-//! resize, device-loss recovery and cleanup on the first available target
-//! platform (Linux Vulkan/lavapipe software adapter in this workspace).
+//! Phase-2 graphics primitives (rounded bordered gradient cards, translucent
+//! overlays, shadows, clip/rotate transforms, uploaded RGBA texture, colored
+//! triangle/path input), resize, device-loss recovery with resource
+//! preservation and cleanup on the first available target platform (Linux
+//! Vulkan/lavapipe software adapter in this workspace).
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -18,6 +21,7 @@ struct Args {
     out: PathBuf,
     software: bool,
     json: bool,
+    scene: String,
 }
 
 fn parse_args() -> Args {
@@ -28,6 +32,7 @@ fn parse_args() -> Args {
         out: PathBuf::from("/tmp/opencode/wgpu_probe.ppm"),
         software: false,
         json: false,
+        scene: "demo".into(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -58,10 +63,15 @@ fn parse_args() -> Args {
                     a.out = PathBuf::from(v);
                 }
             }
+            "--scene" => {
+                if let Some(v) = it.next() {
+                    a.scene = v;
+                }
+            }
             "--software" => a.software = true,
             "--json" => a.json = true,
             "--help" | "-h" => {
-                println!("Usage: wgpu_probe [--width N] [--height N] [--frames N] [--out file.ppm] [--software] [--json]");
+                println!("Usage: wgpu_probe [--width N] [--height N] [--frames N] [--out file.ppm] [--scene demo] [--software] [--json]");
                 std::process::exit(0);
             }
             _ => {}
@@ -89,13 +99,17 @@ fn main() {
 #[cfg(feature = "wgpu")]
 fn main() {
     use webengine::display_list::DisplayList;
-    use webengine::renderer::{
-        FrameInfo, Renderer, RendererConfig, RendererStatus,
+    use webengine::renderer::{FrameInfo, Renderer, RendererConfig, RendererStatus};
+    use webengine::renderer_wgpu::{
+        parse_css_color, probe_info, save_rgba_ppm, PathTriangle, WgpuRenderer,
     };
-    use webengine::renderer_wgpu::{parse_css_color, probe_info, save_rgba_ppm, WgpuRenderer};
     use webengine::scene::{BoxKind, BoxMeta, Scene, SceneBox};
 
     let args = parse_args();
+    if args.scene != "demo" {
+        eprintln!("unknown scene '{}'; only 'demo' is supported", args.scene);
+        std::process::exit(2);
+    }
     let started = Instant::now();
     let probe = probe_info();
     if probe.fallback_reason.is_some() {
@@ -117,12 +131,42 @@ fn main() {
         .expect("wgpu initialize failed");
     let init_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    // Deterministic test scene: background + two solid blocks + clipped block.
-    let mut scene = Scene::empty(args.width as f32);
-    scene.height = args.height as f32;
+    // Upload a deterministic 4x4 RGBA8 test texture (2x2 color quadrants).
+    let mut tex_rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            let px = match (x < 2, y < 2) {
+                (true, true) => [255, 0, 0, 255],    // top-left red
+                (false, true) => [0, 255, 0, 255],   // top-right green
+                (true, false) => [0, 0, 255, 255],   // bottom-left blue
+                (false, false) => [255, 255, 255, 255], // bottom-right white
+            };
+            tex_rgba.extend_from_slice(&px);
+        }
+    }
+    let tex_id = renderer
+        .upload_rgba_texture(4, 4, &tex_rgba, "probe://rgba4x4")
+        .expect("upload test texture");
+    let _ = tex_id;
+
+    // Deterministic 320x240 demo scene.
+    let mut scene = Scene::empty(320.0);
+    scene.height = 240.0;
     scene.background = "#ffffff".into();
-    let base_y = 20.0f32;
-    let make_box = |id: u32, x: f32, y: f32, w: f32, h: f32, bg: &str, clip: Option<[f32; 4]>| {
+    let make_block = |id: u32,
+                      x: f32,
+                      y: f32,
+                      w: f32,
+                      h: f32,
+                      bg: Option<&str>,
+                      gradient: Option<(&str, &str)>,
+                      radius: f32,
+                      border: Option<(&str, f32)>,
+                      shadow: bool,
+                      tf: [f32; 6],
+                      clip: Option<[f32; 4]>,
+                      blend: &str|
+     -> SceneBox {
         let mut meta = BoxMeta::default();
         meta.clip = clip;
         SceneBox {
@@ -133,7 +177,7 @@ fn main() {
             w,
             h,
             opacity: 1.0,
-            tf: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            tf,
             sticky: false,
             sticky_top: 0.0,
             sticky_bottom: 0.0,
@@ -150,30 +194,86 @@ fn main() {
             bg_size: String::new(),
             bg_position: String::new(),
             bg_repeat: String::new(),
-            blend_mode: String::new(),
+            blend_mode: blend.into(),
             bg_blend_mode: String::new(),
             radius_corners: None,
             meta,
             kind: BoxKind::Block {
-                bg: Some(bg.into()),
-                gradient: None,
-                radius: 0.0,
-                border: None,
-                shadow: false,
+                bg: bg.map(|s| s.to_string()),
+                gradient: gradient.map(|(a, b)| (a.to_string(), b.to_string())),
+                radius,
+                border: border.map(|(c, w)| (c.to_string(), w)),
+                shadow,
             },
         }
     };
-    scene.boxes.push(make_box(1, 20.0, base_y, 80.0, 60.0, "#ff0000", None));
-    scene.boxes.push(make_box(2, 140.0, base_y, 80.0, 60.0, "#0000ff", None));
-    scene.boxes.push(make_box(
-        3,
-        100.0,
-        80.0,
-        200.0,
-        140.0,
-        "#00cc00",
-        Some([120.0, 100.0, 150.0, 60.0]),
+    let ident = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let rot30: f32 = std::f32::consts::FRAC_PI_6;
+    let tf_rot = [rot30.cos(), rot30.sin(), -rot30.sin(), rot30.cos(), 0.0, 0.0];
+    // 1-2: solid red/blue blocks.
+    scene.boxes.push(make_block(
+        1, 20.0, 20.0, 70.0, 50.0, Some("#ff0000"), None, 0.0, None, false, ident, None, "",
     ));
+    scene.boxes.push(make_block(
+        2, 100.0, 20.0, 60.0, 50.0, Some("#0000ff"), None, 0.0, None, false, ident, None, "",
+    ));
+    // 3: shadowed rounded card.
+    scene.boxes.push(make_block(
+        3, 170.0, 20.0, 100.0, 60.0, Some("#ffcc00"), None, 8.0, None, true, ident, None, "",
+    ));
+    // 4: rounded bordered gradient card.
+    scene.boxes.push(make_block(
+        4, 20.0, 90.0, 130.0, 70.0, None, Some(("#ff0000", "#0000ff")), 12.0,
+        Some(("#00ff00", 3.0)), false, ident, None, "",
+    ));
+    // 5: translucent overlay.
+    scene.boxes.push(make_block(
+        5, 155.0, 95.0, 70.0, 45.0, Some("rgba(255,0,0,0.5)"), None, 0.0, None, false,
+        ident, None, "",
+    ));
+    // 6: clipped green block.
+    scene.boxes.push(make_block(
+        6, 20.0, 180.0, 150.0, 45.0, Some("#00cc00"), None, 0.0, None, false, ident,
+        Some([40.0, 190.0, 90.0, 30.0]), "",
+    ));
+    // 7: rotated purple block.
+    scene.boxes.push(make_block(
+        7, 190.0, 180.0, 90.0, 40.0, Some("#9900ff"), None, 0.0, None, false, tf_rot, None, "",
+    ));
+    // 8: uploaded RGBA texture image box.
+    let mut image_meta = BoxMeta::default();
+    image_meta.object_fit = Some("fill".into());
+    scene.boxes.push(SceneBox {
+        id: 8,
+        dom_id: 8,
+        x: 235.0,
+        y: 90.0,
+        w: 60.0,
+        h: 60.0,
+        opacity: 1.0,
+        tf: ident,
+        sticky: false,
+        sticky_top: 0.0,
+        sticky_bottom: 0.0,
+        animation: None,
+        filter: None,
+        clip_path: None,
+        mask_image: None,
+        transition: None,
+        fixed: false,
+        z_index: 0,
+        direction: "ltr".into(),
+        unicode_bidi: "normal".into(),
+        bg_image: None,
+        bg_size: String::new(),
+        bg_position: String::new(),
+        bg_repeat: String::new(),
+        blend_mode: String::new(),
+        bg_blend_mode: String::new(),
+        radius_corners: None,
+        meta: image_meta,
+        kind: BoxKind::Image { src: "probe://rgba4x4".into(), alt: "probe texture".into() },
+    });
     let display_list = DisplayList::from_scene(&scene);
     display_list.validate().expect("valid display list");
 
@@ -182,6 +282,7 @@ fn main() {
     let mut render_us: Vec<f64> = Vec::new();
     let mut readback_us: Vec<f64> = Vec::new();
     let mut stats_json = String::new();
+    let mut stats_summary = (0usize, 0usize, 0u64, 0usize);
     for i in 0..args.frames {
         let t = Instant::now();
         let stats = renderer
@@ -199,6 +300,12 @@ fn main() {
         readback_us.push(stats.readback_us as f64);
         if i + 1 == args.frames {
             stats_json = stats.to_json();
+            stats_summary = (
+                stats.draw_calls,
+                stats.primitives,
+                stats.vertices,
+                stats.textures_used,
+            );
         }
     }
     let (w, h) = renderer.last_size().expect("frame size");
@@ -208,20 +315,63 @@ fn main() {
         let i = ((y * w + x) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
     };
-    let white = parse_css_color("#ffffff").unwrap();
-    let _ = white;
-    let checks = [
-        ("background", px(2, 2), [255u8, 255, 255, 255]),
-        ("red", px(40, 40), [255, 0, 0, 255]),
-        ("blue", px(160, 40), [0, 0, 255, 255]),
-        ("clip_inside", px(150, 120), [0, 204, 0, 255]),
-        ("clip_outside", px(105, 85), [255, 255, 255, 255]),
-    ];
-    let mut failed = Vec::new();
-    for (name, actual, expected) in checks {
-        if actual != expected {
-            failed.push(format!("{name}: got {actual:?}, expected {expected:?}"));
+    let _ = parse_css_color("#ffffff").unwrap();
+
+    let mut failed: Vec<String> = Vec::new();
+    if w >= 320 && h >= 240 {
+        let exact: [(&str, [u8; 4], [u8; 4]); 10] = [
+            ("background", px(2, 2), [255, 255, 255, 255]),
+            ("red", px(40, 40), [255, 0, 0, 255]),
+            ("blue", px(120, 40), [0, 0, 255, 255]),
+            ("shadow_card", px(220, 50), [255, 204, 0, 255]),
+            ("rounded_corner", px(22, 92), [255, 255, 255, 255]),
+            ("gradient_border", px(21, 125), [0, 255, 0, 255]),
+            ("clip_inside", px(80, 205), [0, 204, 0, 255]),
+            ("clip_outside", px(30, 195), [255, 255, 255, 255]),
+            ("rotated_center", px(235, 200), [153, 0, 255, 255]),
+            ("rotated_outside", px(275, 182), [255, 255, 255, 255]),
+        ];
+        for (name, actual, expected) in exact {
+            if actual != expected {
+                failed.push(format!("{name}: got {actual:?}, expected {expected:?}"));
+            }
         }
+        let tex_checks: [(&str, [u8; 4], [u8; 4]); 4] = [
+            ("texture_tl_red", px(250, 105), [255, 0, 0, 255]),
+            ("texture_tr_green", px(280, 105), [0, 255, 0, 255]),
+            ("texture_bl_blue", px(250, 135), [0, 0, 255, 255]),
+            ("texture_br_white", px(280, 135), [255, 255, 255, 255]),
+        ];
+        for (name, actual, expected) in tex_checks {
+            if actual != expected {
+                failed.push(format!("{name}: got {actual:?}, expected {expected:?}"));
+            }
+        }
+        // Gradient card: top is red-dominant, bottom blue-dominant.
+        let gtop = px(85, 96);
+        let gbot = px(85, 154);
+        if !(gtop[0] > 170 && gtop[2] < 90) {
+            failed.push(format!("gradient_top: got {gtop:?}"));
+        }
+        if !(gbot[2] > 170 && gbot[0] < 90) {
+            failed.push(format!("gradient_bottom: got {gbot:?}"));
+        }
+        // Shadow: just outside bottom-right of the yellow card is darkened.
+        let sh = px(273, 86);
+        if !(sh[0] > 180 && sh[0] < 253 && sh[0] == sh[1] && sh[1] == sh[2]) {
+            failed.push(format!("shadow_falloff: got {sh:?}"));
+        }
+        let far = px(312, 60);
+        if far != [255, 255, 255, 255] {
+            failed.push(format!("shadow_far: got {far:?}"));
+        }
+        // Translucent red 50% over white => (255, ~127, ~127).
+        let over = px(190, 120);
+        if !(over[0] == 255 && (over[1] as i32 - 127).abs() <= 3 && (over[2] as i32 - 127).abs() <= 3) {
+            failed.push(format!("translucent_overlay: got {over:?}"));
+        }
+    } else {
+        eprintln!("probe note: pixel demo checks require width>=320 and height>=240");
     }
     if !failed.is_empty() {
         eprintln!("WGPU_PROBE_PIXEL_FAILURES {:?}", failed);
@@ -236,6 +386,30 @@ fn main() {
         let _ = std::fs::create_dir_all(parent);
     }
     save_rgba_ppm(&args.out, w, h, &rgba).expect("save ppm");
+
+    // Colored triangle/path pipeline validation (public low-level API).
+    let triangles = [
+        PathTriangle { a: [20.0, 20.0], b: [300.0, 20.0], c: [160.0, 220.0], color: [0.0, 1.0, 0.0, 1.0] },
+        PathTriangle { a: [100.0, 100.0], b: [220.0, 100.0], c: [160.0, 160.0], color: [0.0, 0.0, 1.0, 1.0] },
+    ];
+    let path_stats = renderer
+        .render_path_triangles(&triangles, "#ffffff")
+        .expect("render path triangles");
+    let prgba = renderer.last_rgba().expect("path readback");
+    let ppx = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * w as usize + x) * 4;
+        [prgba[i], prgba[i + 1], prgba[i + 2], prgba[i + 3]]
+    };
+    let mut path_ok = path_stats.primitives >= 2;
+    if w >= 320 && h >= 240 {
+        path_ok &= ppx(80, 60) == [0, 255, 0, 255];
+        path_ok &= ppx(160, 120) == [0, 0, 255, 255];
+        path_ok &= ppx(10, 230) == [255, 255, 255, 255];
+    }
+    if !path_ok {
+        eprintln!("WGPU_PROBE_FAILED path triangle pixels");
+        std::process::exit(4);
+    }
 
     let present = renderer.present().expect("present offscreen");
     // Resize validation.
@@ -254,7 +428,7 @@ fn main() {
     let resized_size = renderer.last_size().unwrap_or((0, 0));
     let resized_ok = resized_size == (rw, rh) && rstats.readback_bytes == (rw * rh * 4) as usize;
 
-    // Simulated device loss + recovery.
+    // Simulated device loss + recovery (texture resources preserved from CPU backups).
     renderer.simulate_device_lost_for_test();
     let lost_blocked = renderer
         .render(&display_list, FrameInfo::default())
@@ -270,6 +444,12 @@ fn main() {
             },
         )
         .expect("render after recovery");
+    let mut texture_preserved_ok = recovered_stats.textures_used >= 1 && renderer.texture_count() >= 1;
+    if rw >= 300 && rh >= 150 {
+        let rrgba = renderer.last_rgba().expect("recovered readback");
+        let tidx = ((105 * rw + 280) * 4) as usize;
+        texture_preserved_ok &= rrgba[tidx..tidx + 4] == [0, 255, 0, 255];
+    }
     let recovered_ok = renderer.poll_status() == RendererStatus::Ready
         && recovered_stats.readback_bytes == (rw * rh * 4) as usize
         && renderer.recovery_count() == 1;
@@ -286,7 +466,7 @@ fn main() {
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     if args.json {
         println!(
-            "{{\"ok\":true,\"adapter\":\"{}\",\"backend\":\"{}\",\"deviceType\":\"{}\",\"driver\":\"{}\",\"maxTextureDimension\":{},\"width\":{},\"height\":{},\"frames\":{},\"initMs\":{:.3},\"frameMedianUs\":{:.2},\"frameP95Us\":{:.2},\"cpuMedianUs\":{:.2},\"renderMedianUs\":{:.2},\"readbackMedianUs\":{:.2},\"checksum\":\"{:016x}\",\"ppm\":\"{}\",\"resizedOk\":{},\"lostBlocked\":{},\"recoveredOk\":{},\"shutdownOk\":{},\"totalMs\":{:.2},\"stats\":{}}}",
+            "{{\"ok\":true,\"adapter\":\"{}\",\"backend\":\"{}\",\"deviceType\":\"{}\",\"driver\":\"{}\",\"maxTextureDimension\":{},\"width\":{},\"height\":{},\"frames\":{},\"initMs\":{:.3},\"frameMedianUs\":{:.2},\"frameP95Us\":{:.2},\"cpuMedianUs\":{:.2},\"renderMedianUs\":{:.2},\"readbackMedianUs\":{:.2},\"checksum\":\"{:016x}\",\"ppm\":\"{}\",\"drawCalls\":{},\"primitives\":{},\"vertices\":{},\"texturesUsed\":{},\"pathCheckOk\":{},\"resizedOk\":{},\"lostBlocked\":{},\"recoveredOk\":{},\"texturePreservedOk\":{},\"shutdownOk\":{},\"totalMs\":{:.2},\"stats\":{}}}",
             info.adapter_name,
             info.backend,
             info.device_type,
@@ -303,9 +483,15 @@ fn main() {
             median(&readback_us),
             checksum,
             args.out.display(),
+            stats_summary.0,
+            stats_summary.1,
+            stats_summary.2,
+            stats_summary.3,
+            path_ok,
             resized_ok,
             lost_blocked,
             recovered_ok,
+            texture_preserved_ok,
             shutdown_ok,
             total_ms,
             stats_json
@@ -316,12 +502,14 @@ fn main() {
         println!("init: {:.3} ms; frames: {}", init_ms, args.frames);
         println!("frame: median {:.2} us p95 {:.2} us", median(&frame_us), p95(&frame_us));
         println!("cpu_prepare: median {:.2} us; render: median {:.2} us; readback: median {:.2} us", median(&cpu_us), median(&render_us), median(&readback_us));
-        println!("pixels: ok (background/red/blue/clipped green) checksum={checksum:016x}");
+        println!("stats: drawCalls={} primitives={} vertices={} texturesUsed={}", stats_summary.0, stats_summary.1, stats_summary.2, stats_summary.3);
+        println!("pixels: ok (solid/rounded-border-gradient/shadow/overlay/clip/rotate/texture) checksum={checksum:016x}");
+        println!("path_triangles: ok={path_ok}");
         println!("output: {}{}", args.out.display(), if present.presented { " (offscreen readback)" } else { "" });
-        println!("resize: {resized_ok} -> {rw}x{rh}; device_loss_blocked: {lost_blocked}; recovered: {recovered_ok}; shutdown: {shutdown_ok}");
+        println!("resize: {resized_ok} -> {rw}x{rh}; device_loss_blocked: {lost_blocked}; recovered: {recovered_ok}; texture_preserved: {texture_preserved_ok}; shutdown: {shutdown_ok}");
         println!("total: {:.2} ms", total_ms);
     }
-    if !(resized_ok && lost_blocked && recovered_ok && shutdown_ok) {
+    if !(resized_ok && lost_blocked && recovered_ok && texture_preserved_ok && shutdown_ok && path_ok) {
         eprintln!("WGSL_WGPU_PROBE_FAILED stage validation");
         std::process::exit(5);
     }

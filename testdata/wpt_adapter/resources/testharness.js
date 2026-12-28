@@ -586,16 +586,32 @@
     return test;
   }
 
-  global.test = function (name, func, options) {
-    return registerTest(new Test(name, func, 'test'));
+  function normalizeTestArgs(arg1, arg2) {
+    // Standard WPT API is fn-first: test(fn, name). Some callers use the
+    // name-first form test(name, fn); accept both. async_test(name) without a
+    // callback is also valid.
+    if (typeof arg1 === 'function') {
+      return { name: arg2, fn: arg1 };
+    }
+    if (arg2 === undefined && typeof arg1 === 'string') {
+      return { name: arg1, fn: undefined };
+    }
+    return { name: arg1, fn: arg2 };
+  }
+
+  global.test = function (arg1, arg2, options) {
+    var args = normalizeTestArgs(arg1, arg2);
+    return registerTest(new Test(args.name, args.fn, 'test'));
   };
 
-  global.async_test = function (name, func, options) {
-    return registerTest(new Test(name, func, 'async'));
+  global.async_test = function (arg1, arg2, options) {
+    var args = normalizeTestArgs(arg1, arg2);
+    return registerTest(new Test(args.name, args.fn, 'async'));
   };
 
-  global.promise_test = function (name, func, options) {
-    return registerTest(new Test(name, func, 'promise'));
+  global.promise_test = function (arg1, arg2, options) {
+    var args = normalizeTestArgs(arg1, arg2);
+    return registerTest(new Test(args.name, args.fn, 'promise'));
   };
 
   global.setup = function (func) {

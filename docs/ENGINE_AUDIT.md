@@ -14,15 +14,18 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 
 ## 1. Measured verification baseline (this workspace)
 
-- Rust library tests: latest full run `309 passed` + the one timing-flaky test
-  fixed and retested pass (310 total expected); fuzz smoke `3 passed`
-  (17.45 s); binary unit tests `2 passed`.
-- Flutter tests: `1140 passed` (after phase performance/renderer-bridge work; 1105 at
-  initial audit); `flutter analyze --no-pub` clean; Linux release build successful.
+- Rust tests (2026-12-29): default `cargo test` **331 lib + 2 bin + 5 perf +
+  3 fuzz + 5 incremental_layout passed**; `--features wgpu` **389 lib + 3
+  wgpu_proto + 5 incremental_layout + 5 perf passed** (fuzz smoke 14.82 s).
+- Flutter tests: **1180 passed** (includes 17 WPT-runner tests; 1140 before
+  next-phase additions; 1105 at initial audit); `flutter analyze --no-pub`
+  clean; Linux release build successful.
 - Project harnesses: conformance `63/63`; project WPT micro-suite `52/52`;
-  compat suite `84/84`; screenshot regression `3/3`; Linux sandbox demo pass;
-  CDM static checks 155; WebView static checks 378; MSE static checks 325;
-  keystore static checks pass.
+  compat suite `84/84`; WPT-style local runner 7 files / 12 tests (11 pass, 1
+  expected fail, 1 unsupported); screenshot regression `3/3` (mean abs diff
+  0.0209/0.0294/0.0068); Linux sandbox demo pass; CDM static checks 155;
+  WebView static checks 378; MSE static checks 325; GPU surface Linux static
+  checks 178; keystore static checks pass.
 - Live smoke (pre-latest perf/refactor changes, network-dependent): 14–15 of
   16 sites loaded; BBC/old.reddit/GitHub occasionally timeout; old.reddit
   custom-element page still renders blank; Python/Bing/Node JS errors were
@@ -214,7 +217,8 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 1. **Web standards verification gap** — no upstream WPT/Test262 evidence; cannot
    claim Chromium/Gecko compatibility without it.
 2. **Renderer bottleneck** — scene JSON/string paint model + Flutter-only
-   painter; wgpu renderer absent.
+   painter; wgpu offscreen graphics pipeline exists but is not yet integrated
+   with text/images/paths, platform presentation or default painting.
 3. **JS performance** — Boa interpreter; JIT/engine evaluation needed for
    competitive JS-heavy sites.
 4. **Process isolation** — normal browsing is in-process; sandbox is opt-in
@@ -242,3 +246,31 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 - Interrupted performance subagents (standalone browser benchmark suite and
   some worker/bench profile work) are explicitly noted as unfinished in
   `docs/PERFORMANCE_BASELINE.md`; no false completion claims.
+
+## 6. Phase 2/3/4/5 follow-up verification (2026-12-29)
+
+- **wgpu offscreen graphics pipeline (partial Phase 2):**
+  `renderer_wgpu.rs` now renders SDF rounded rects/borders, solid and
+  two-stop gradients, shadows, opacity/blend modes, nested clips, transforms,
+  alpha triangles/basic SVG shapes, RGBA textures with object-fit/tint, and
+  handles batching/caps/resize/device-loss recovery. Evidence: 9 renderer unit
+  tests + 3 `wgpu_proto` integration tests + real layout-to-wgpu readback test;
+  release probe 640×480 15 frames checksum `70815ca9ba1c1e4b`, frame median
+  8.26 ms (render 543 µs, readback 7.36 ms) on llvmpipe **CPU** Vulkan.
+- **Separate support modules:** `text_engine.rs` 6 tests (fontdue + rustybuzz +
+  unicode-bidi, wrapping/alignment, bounded dirty/LRU glyph atlas; DejaVu/
+  FreeSans; no Bengali font available), `image_cache.rs` 21 tests,
+  `path_tessellator.rs` 9 tests. These are **not** wired into wgpu rendering;
+  text boxes still paint background only, full SVG paths and decoded URL images
+  are not consumed.
+- **Platform GPU surface (partial Phase 3):** Rust `gpu_surface` 13 tests +
+  Flutter 23 tests; Linux `FlPixelBufferTexture` readback plugin passes 178
+  static checks including g++ syntax. Not runtime-tested on X11/Wayland, not
+  zero-copy, not wired into `HomePage`; Android/Windows GPU surface absent.
+- **Incremental layout cache (partial Phase 4):** html revision/dirty tracking
+  + `LayoutCache` + FFI cached scene JSON; 5 integration tests; whole-document
+  invalidation remains on mutation; no paint/layer/scroll invalidation.
+- **WPT-style runner (partial Phase 5):** 17 Flutter tests; local adapter 7
+  files/12 tests (11 pass, 1 expected fail, 1 unsupported); upstream WPT/Test262
+  suites remain unrun. Default Flutter renderer remains unchanged and screenshot
+  suite passes 3/3; no false completion of Phase 2–5.

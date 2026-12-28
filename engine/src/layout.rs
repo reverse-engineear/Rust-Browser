@@ -10477,11 +10477,8 @@ impl LayoutCache {
 
     /// Drops the cached key so the next `ensure_layout` must recompute.
     pub fn invalidate(&mut self) {
-        if self.key.take().is_some() {
-            self.stats.invalidations = self.stats.invalidations.saturating_add(1);
-        } else {
-            self.stats.invalidations = self.stats.invalidations.saturating_add(1);
-        }
+        self.key = None;
+        self.stats.invalidations = self.stats.invalidations.saturating_add(1);
     }
 
     pub fn has_cached_scene(&self) -> bool {

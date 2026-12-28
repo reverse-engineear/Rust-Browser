@@ -1,8 +1,12 @@
 # Renderer Migration Plan — Flutter CustomPainter → Renderer Abstraction → wgpu
 
-Status: **Phase 1 design and incremental implementation**. The production default
-remains the existing Flutter `CustomPainter` renderer until the wgpu prototype
-passes visual regression, correctness, cleanup and performance gates.
+Status: **Phase 1 abstraction complete; Phase 2 offscreen graphics pipeline and
+supporting text/image/path modules implemented in isolation; Phase 3 Linux
+texture presenter static-checked; Phase 4 incremental layout cache partial;
+Phase 5 WPT-style local runner added**. The production default remains the
+existing Flutter `CustomPainter` renderer until the wgpu path is fully
+integrated and passes visual regression, correctness, cleanup and performance
+gates.
 
 ## 1. Hard constraints
 
@@ -276,11 +280,82 @@ Mesa lavapipe Vulkan CPU adapter; release build `--features wgpu`):
   pass. `wgpu_proto` integration test passes; existing Flutter renderer/default
   build remains unchanged when feature is off.
 
-Not implemented yet (honest Phase 2/3 scope): full browser graphics pipeline,
-text shaping/glyphs/fonts, image/SVG textures, rounded corners/gradients/
-shadows/filters, platform texture/surface presentation (offscreen readback
-only), Flutter texture registration, Android/Windows backends runtime verified.
-These must be completed behind the same abstraction before any renderer switch.
+## 9b. Phase 2/3/4/5 follow-up status (2026-12-29)
+
+This is incremental progress, not Phase 2/3/4/5 completion. Nothing here is
+wired into the production Flutter page renderer by default.
+
+### wgpu offscreen graphics pipeline (Phase 2, partial)
+- `engine/src/renderer_wgpu.rs` now implements SDF rounded rectangles/borders
+  with per-corner radii, solid fills, two-stop linear/radial gradients, soft
+  SDF shadows, opacity, source-over plus multiply/screen/overlay/darken/lighten/
+  plus-lighter blending, nested clip stack (including rounded clips), 2D affine
+  transforms, alpha triangle/path submission, basic SVG shapes
+  (`rect`/`circle`/`line`), RGBA8 texture upload/update/destroy, image boxes
+  with `object-fit`/tint/opacity, per-frame batching, bounded vertex/index/
+  texture caps, resize, and device-loss recovery preserving CPU texture
+  backups within the cap.
+- Verified by `cargo test --features wgpu --lib --test wgpu_proto`:
+  **9 renderer_wgpu unit tests + 3 wgpu_proto integration tests pass**, and the
+  real chain `HTML -> html5ever layout -> Scene -> DisplayList -> wgpu`
+  readback test passes on the Linux Mesa lavapipe CPU Vulkan adapter.
+- Release probe (`wgpu_probe --width 640 --height 480 --frames 15 --scene demo
+  --json`, llvmpipe CPU adapter): checksum `70815ca9ba1c1e4b`; frame median
+  **8.26 ms**, p95 12.12 ms; CPU prepare 50 µs, wgpu render 543 µs, readback
+  7.36 ms; 6 draw calls / 9 primitives / 36 vertices / 1 texture; resize,
+  device-loss blocking, recovery, texture-preserved, and shutdown checks all
+  passed. Readback on the software CPU adapter dominates; these are **not**
+  hardware-GPU or platform-present numbers.
+- Still missing: text/image/path modules are separate and not yet consumed by
+  `renderer_wgpu` (text boxes paint background only; full SVG paths and decoded
+  URL images are not integrated), filters/masks/layers, and platform surface
+  presentation.
+
+### Supporting Rust modules (Phase 2, unintegrated)
+- `engine/src/text_engine.rs`: font database with explicit font bytes/files,
+  `fontdue` rasterization, `rustybuzz` shaping, `unicode-bidi` visual runs
+  (auto/LTR/RTL), line wrapping, left/right/center/justify alignment, and a
+  bounded shelf-packed glyph atlas with dirty rectangles, versioning, LRU
+  ordering and full-reset eviction. **6 tests pass** with system DejaVu/FreeSans
+  fonts (tests skip cleanly if no font is available). No Bengali font is
+  installed in this environment, so Bengali complex shaping quality is not
+  verified here.
+- `engine/src/image_cache.rs`: PNG/JPEG/WebP/GIF decode, dimension/byte caps,
+  LRU cache, resource table and thread-safety tests; **21 tests pass**.
+- `engine/src/path_tessellator.rs`: SVG path command parser plus `lyon`
+  fill/stroke tessellation, transforms and basic SVG shapes; **9 tests pass**.
+- These modules are feature-gated with `wgpu` and are not yet wired into
+  `renderer_wgpu` draw commands.
+
+### Linux Flutter GPU surface presenter (Phase 3, static-checked only)
+- `engine/src/gpu_surface.rs` + `app/lib/platform/gpu_surface.dart` implement
+  capability probing, surface/texture lifecycle, backpressure, readback and
+  fallback; Rust 13 tests + Flutter 23 tests pass.
+- `app/linux/runner/gpu_surface_plugin.cc` registers an
+  `FlPixelBufferTexture`/`FlTextureRegistrar` readback presenter on the
+  `rust_browser/gpu_surface` channel; `scripts/check_gpu_surface_linux.sh`
+  passes **178 static checks** (including g++ syntax checks). This is readback,
+  not zero-copy, and it has **not** been exercised live on X11/Wayland or wired
+  into `HomePage`; no Android/Windows GPU surface implementation yet.
+
+### Incremental layout cache (Phase 4, partial)
+- `engine/src/html.rs` tracks document revision/dirty nodes with a fingerprint
+  fallback; `engine/src/layout.rs` adds `LayoutCache`; `engine/src/ffi.rs`
+  reuses cached scene JSON/layout freshness and exposes diagnostics.
+- `incremental_layout` integration tests **5 pass**; html unit tests cover
+  revision/dirty/fingerprint behavior. Whole-document invalidation is still
+  used on mutation, and paint/layer invalidation is not implemented.
+
+### WPT-style runner (Phase 5, local fixtures only)
+- `app/tool/wpt_runner.dart`, `app/test/wpt_runner_test.dart`,
+  `scripts/fetch_wpt_subset.sh`, and `app/docs/wpt.md` add an HTML
+  `testharness.js` runner with local HTTP server, async/timer/fetch pumping,
+  JSON reporting and baseline comparison. **17 Flutter tests pass**.
+- Local `testdata/wpt_adapter` run: 7 files discovered, 5 passed, 1 expected
+  failure (`fail-example.html`), 1 unsupported (`testdriver.js`); 12 tests
+  total (11 pass, 1 expected fail, 0 timeouts). This is a WPT-compatible runner
+  and tiny local fixture set, not upstream WPT coverage; no upstream WPT subset
+  was fetched/run in this environment.
 
 ## 10. Immediate feasibility risks
 

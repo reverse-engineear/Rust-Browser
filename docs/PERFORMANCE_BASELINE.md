@@ -23,13 +23,15 @@ These are functional verification timings, not browser benchmarks:
 
 | Suite | Latest observed |
 |---|---|
-| Rust default `cargo test` (debug, Boa single dedicated thread) | ~402 s for lib (329 passed), plus 2 bin + 5 perf + 3 fuzz passed in full run |
-| Rust `cargo test --test fuzz_smoke` | 3 passed, 14.70 s in full run (budget 35 s overall / 8 s per case) |
+| Rust default `cargo test` (debug, Boa single dedicated thread) | 398 s for lib **331 passed**, plus 2 bin + 5 perf + 3 fuzz + 5 incremental_layout passed in full run (2026-12-29) |
+| Rust `cargo test --features wgpu` | lib **389 passed** (381 s); integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed |
+| Rust `cargo test --test fuzz_smoke` | 3 passed, 14.82 s in full run (budget 35 s overall / 8 s per case) |
 | Rust `cargo test --bins` / perf integration | 2 bin passed, 5 perf tests passed |
-| Flutter `fl.sh test --no-pub` | 1140 passed, ~3–5 min wall |
-| Flutter `analyze --no-pub` | clean, ~18–22 s |
+| Flutter `fl.sh test --no-pub` | **1180 passed**, ~3–5 min wall (includes 17 WPT-runner tests) |
+| Flutter `analyze --no-pub` | clean, 16.4 s |
 | Project conformance / compat / WPT-micro | 63/63, 84/84, 52/52 |
-| Screenshot regression | 3/3 fixtures; per-fixture capture wait 8 s + Xvfb startup |
+| WPT-style local runner (`testdata/wpt_adapter`) | 7 files: 5 pass, 1 expected fail, 1 unsupported; 12 tests (11 pass, 1 expected fail, 0 timeouts) |
+| Screenshot regression | 3/3 fixtures (mean abs diff 0.0209 / 0.0294 / 0.0068); Linux release build + sandbox demo pass |
 
 ## 2b. Performance work measurements (2026-12-27 batch)
 
@@ -43,6 +45,22 @@ Firefox comparisons.
 | Flutter compositor/BoxLayerCache (`scene_compositor.dart`/`home_page.dart`) | 1000-box repeated plan requests return identical cached `ScenePlan`; scroll-only nested viewport update causes 0 replans; scrolling 2 of 1000 boxes rebuilds exactly 2 layers and reuses 998; 120 sticky overlays × 40 scroll ticks: `boxLayerBuilds == 0`, `semanticsLayerBuilds == 0`, `paintCalls <= 2`; 80 tests pass |
 | Native wgpu offscreen prototype (release, lavapipe CPU Vulkan) | 320×240 15 frames: init ~1.8 s (first run includes lavapipe startup), frame median **8.44 ms**, p95 18.32 ms; CPU prepare 8 µs, render 418 µs, readback **7.90 ms**; pixel checksum `f668ae53b2f928e3`; resize/device-loss/recovery/shutdown pass. Readback/CPU adapter dominates; not hardware GPU. |
 | Rust bench/other in-flight performance work | `engine/src/bin/engine_bench.rs` exists; run `./target/release/engine_bench --quick` baseline: layout 500/2000/5000 boxes 4.27/32.06/68.13 ms; CSS 500/2000 rules 5.95/9.17 ms; shadow slots 37.08 ms; scene JSON vs binary 5000 boxes 1001751 B/7.54 ms vs 369066 B/1.82 ms encode (decoded 4.74 ms); Boa JS loop20k 191.3 ms, DOM query 182.7 ms, WASM polyfill sum 221.2 ms; RSS ~31 MB now/~43 MB peak. Full table in `docs/rust_performance.md`. Benchmark suite/worker perf subagents were interrupted by server errors and remain to be completed/retried. |
+
+## 2c. Phase 2/3/4/5 follow-up measurements (2026-12-29)
+
+Same-workspace measurements; still no Chromium/Firefox side-by-side run and no
+hardware GPU (`/dev/dri` absent). All wgpu timings are on Mesa lavapipe
+llvmpipe CPU Vulkan.
+
+| Work item | Measurement |
+|---|---|
+| Full wgpu offscreen graphics pipeline (`--features wgpu`, release `wgpu_probe --width 640 --height 480 --frames 15 --scene demo --json`) | Adapter `llvmpipe (LLVM 22.1.2, 128 bits)`, `wgpu_vulkan`, CPU; init 1714.77 ms (includes lavapipe startup), frame median **8260.31 µs**, p95 12115.57 µs; CPU prepare 50 µs, render 543 µs, readback **7356 µs**; 6 draw calls, 9 primitives, 36 vertices, 1 texture; checksum `70815ca9ba1c1e4b`; `pathCheckOk`/`resizedOk`/`lostBlocked`/`recoveredOk`/`texturePreservedOk`/`shutdownOk` all true. Readback dominates; not hardware GPU. |
+| wgpu graphics pipeline tests | `cargo test --features wgpu --lib` **389 passed**; feature integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed. Tests cover SDF primitives/gradients/shadows/blends/triangles/texture fit/tint/clip/transforms/recovery/batching caps. |
+| Incremental layout cache (`html.rs` revision + `LayoutCache` + FFI scene cache) | Debug synthetic 451-box document: full layout ~43.6 ms vs 25 cached scene reads ~54.3 ms (~20× faster per read); whole-document invalidation still used on dirty revisions. |
+| Rust text engine (`fontdue`/`rustybuzz`/`unicode-bidi` + glyph atlas) | 6 tests pass with system DejaVu/FreeSans; includes shaping, wrap/alignment, RTL/mixed runs, atlas packing/dirty/eviction; not integrated into wgpu text painting, no Bengali font available in this environment. |
+| Image cache / SVG path tessellation | `image_cache::tests` 21 passed (PNG/JPEG/WebP/GIF, caps, LRU, resource table, concurrency); `path_tessellator::tests` 9 passed (SVG parser, fill/stroke, transforms, shapes). Separate modules, not yet wired into renderer draw commands. |
+| Linux Flutter GPU surface | Rust `gpu_surface` 13 tests + Flutter `gpu_surface_test.dart` 23 tests pass; `scripts/check_gpu_surface_linux.sh` **178 static checks** pass (including g++ syntax). Readback-to-`FlPixelBufferTexture`; no live X11 runtime check and no zero-copy claim. |
+| WPT-style runner local adapter fixtures | 7 files: 5 passed, 1 expected failure, 1 unsupported; 12 tests (11 pass, 1 expected fail, 0 timeouts); targeted Flutter tests 17 pass. Local fixture results only, not upstream WPT coverage. |
 
 ## 3. Live network smoke timings (network-variable, not apples-to-apples)
 
@@ -100,8 +118,9 @@ Phase performance work adds/uses:
   benchmark with baseline JSON/regression comparison (quick/CI and full modes).
 - `engine/src/bin/engine_bench.rs` — Rust HTML/CSS/layout/JS/scene benchmark,
   `--quick`, `--json`, RSS.
-- Planned wgpu `engine/src/bin/wgpu_probe.rs` — adapter/device init, frame
-  render/readback ms, resize/device-loss/cleanup, pixel validation.
+- `engine/src/bin/wgpu_probe.rs` — implemented wgpu adapter/device init,
+  frame render/readback timings, resize/device-loss/cleanup, pixel checksum
+  and JSON output (see §2c).
 
 **Run and record actual outputs of these tools after the current performance
 batch lands; do not extrapolate numbers.** Update this document with the

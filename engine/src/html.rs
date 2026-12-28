@@ -220,10 +220,10 @@ impl Document {
                 h2 = h2.wrapping_mul(0x9e37_79b1_85eb_ca87).rotate_left(7);
             }
         };
-        let mut feed_usize = |v: usize, feed: &mut dyn FnMut(&[u8])| {
+        let feed_usize = |v: usize, feed: &mut dyn FnMut(&[u8])| {
             feed(&(v as u64).to_le_bytes());
         };
-        let mut feed_str = |s: &str, feed: &mut dyn FnMut(&[u8])| {
+        let feed_str = |s: &str, feed: &mut dyn FnMut(&[u8])| {
             feed(&(s.len() as u64).to_le_bytes());
             feed(s.as_bytes());
         };
@@ -639,7 +639,9 @@ impl Document {
             },
         });
         self.shadow_roots.insert(host, ShadowRoot { host, root, mode });
-        self.touch(host);
+        self.bump_revision();
+        self.mark_dirty(host);
+        self.mark_dirty(root);
         Some(root)
     }
 
