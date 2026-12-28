@@ -1,12 +1,13 @@
 # Renderer Migration Plan — Flutter CustomPainter → Renderer Abstraction → wgpu
 
-Status: **Phase 1 abstraction complete; Phase 2 offscreen graphics pipeline and
-supporting text/image/path modules implemented in isolation; Phase 3 Linux
-texture presenter static-checked; Phase 4 incremental layout cache partial;
-Phase 5 WPT-style local runner added**. The production default remains the
-existing Flutter `CustomPainter` renderer until the wgpu path is fully
-integrated and passes visual regression, correctness, cleanup and performance
-gates.
+Status: **Phase 1 abstraction complete; Phase 2 offscreen graphics pipeline
+(including native text shaping/glyph-atlas text, image decode, and SVG path
+tessellation) is integrated in the optional offscreen wgpu probe/renderer;
+Phase 3 Linux texture presenter static-checked; Phase 4 incremental layout
+cache partial; Phase 5 WPT-style local runner added**. The production default
+remains the existing Flutter `CustomPainter` renderer until the wgpu path is
+wired into `HomePage`/platform presentation and passes visual regression,
+correctness, cleanup and performance gates.
 
 ## 1. Hard constraints
 
@@ -295,37 +296,53 @@ wired into the production Flutter page renderer by default.
   with `object-fit`/tint/opacity, per-frame batching, bounded vertex/index/
   texture caps, resize, and device-loss recovery preserving CPU texture
   backups within the cap.
-- Verified by `cargo test --features wgpu --lib --test wgpu_proto`:
-  **9 renderer_wgpu unit tests + 3 wgpu_proto integration tests pass**, and the
-  real chain `HTML -> html5ever layout -> Scene -> DisplayList -> wgpu`
-  readback test passes on the Linux Mesa lavapipe CPU Vulkan adapter.
-- Release probe (`wgpu_probe --width 640 --height 480 --frames 15 --scene demo
-  --json`, llvmpipe CPU adapter): checksum `70815ca9ba1c1e4b`; frame median
-  **8.26 ms**, p95 12.12 ms; CPU prepare 50 µs, wgpu render 543 µs, readback
-  7.36 ms; 6 draw calls / 9 primitives / 36 vertices / 1 texture; resize,
-  device-loss blocking, recovery, texture-preserved, and shutdown checks all
-  passed. Readback on the software CPU adapter dominates; these are **not**
+- Verified by `cargo test --features wgpu --lib --test wgpu_proto`: renderer
+  unit tests (now **12**, including native text/path/decoded-image pixel tests)
+  + 3 `wgpu_proto` integration tests pass, and the real chain
+  `HTML -> html5ever layout -> Scene -> DisplayList -> wgpu` readback test
+  passes on the Linux Mesa lavapipe CPU Vulkan adapter.
+- Release probe `demo` scene (`wgpu_probe --width 640 --height 480 --frames 15
+  --scene demo --json`, llvmpipe CPU adapter): checksum `70815ca9ba1c1e4b`;
+  frame median **8.26 ms**, p95 12.12 ms; CPU prepare 50 µs, wgpu render 543 µs,
+  readback 7.36 ms; 6 draw calls / 9 primitives / 36 vertices / 1 texture.
+  Readback on the software CPU adapter dominates; these are **not**
   hardware-GPU or platform-present numbers.
-- Still missing: text/image/path modules are separate and not yet consumed by
-  `renderer_wgpu` (text boxes paint background only; full SVG paths and decoded
-  URL images are not integrated), filters/masks/layers, and platform surface
-  presentation.
+- **Integrated scene (this step):** `--scene integrated` (640×480) adds native
+  text (`text_engine`: source font + glyph atlas), full SVG path tessellation
+  (`path_tessellator`), and PNG decode/upload through `image_cache`
+  (`upload_encoded_image`) to the same display list. Pixel checks verify decoded
+  image color, SVG path fill/outside pixels and dark glyph coverage; release
+  640×480/15-frame probe: checksum `83ab83de8246dc78`, frame median
+  **10.88 ms** (CPU prepare 858 µs, render 713 µs, readback 9.33 ms),
+  imageDecodeOk/svgPathOk/textOk all true. Full numbers in
+  `docs/PERFORMANCE_BASELINE.md` §2c.
+- Still missing: font family/bold/italic face selection, subpixel/color
+  glyphs, Bengali complex-script verification (no font installed here),
+  filters/masks/layers, and platform surface presentation.
 
-### Supporting Rust modules (Phase 2, unintegrated)
+### Supporting Rust modules (Phase 2, now wired into offscreen wgpu)
 - `engine/src/text_engine.rs`: font database with explicit font bytes/files,
   `fontdue` rasterization, `rustybuzz` shaping, `unicode-bidi` visual runs
   (auto/LTR/RTL), line wrapping, left/right/center/justify alignment, and a
   bounded shelf-packed glyph atlas with dirty rectangles, versioning, LRU
   ordering and full-reset eviction. **6 tests pass** with system DejaVu/FreeSans
-  fonts (tests skip cleanly if no font is available). No Bengali font is
-  installed in this environment, so Bengali complex shaping quality is not
-  verified here.
+  fonts (tests skip cleanly if no font is available). `ShapedGlyph.y` /
+  `ShapedLine.baseline` are absolute from text top; the renderer converts
+  atlas coverage to an RGBA texture and emits glyph quads from atlas rects. No
+  Bengali font is installed in this environment, so Bengali shaping quality is
+  not verified here.
 - `engine/src/image_cache.rs`: PNG/JPEG/WebP/GIF decode, dimension/byte caps,
   LRU cache, resource table and thread-safety tests; **21 tests pass**.
+  `WgpuRenderer::upload_encoded_image` decodes bytes and uploads a URI-bound
+  texture; invalid/oversized data fails without allocating a resource.
 - `engine/src/path_tessellator.rs`: SVG path command parser plus `lyon`
   fill/stroke tessellation, transforms and basic SVG shapes; **9 tests pass**.
-- These modules are feature-gated with `wgpu` and are not yet wired into
-  `renderer_wgpu` draw commands.
+  `paint_svg_shapes` now tessellates `SvgShape::Path` (fill + stroke, viewBox
+  mapping, shape transform) and feeds triangles into the renderer pipeline.
+- Known limitations: renderer uses one configured font face (no CSS family/
+  bold/italic matching), full-screen atlas upload on dirty, 1024² atlas,
+  unbounded per-path tessellation capped at 100k vertices/200k indices per
+  shape, and no text/image/path caching across frames yet.
 
 ### Linux Flutter GPU surface presenter (Phase 3, static-checked only)
 - `engine/src/gpu_surface.rs` + `app/lib/platform/gpu_surface.dart` implement
@@ -359,13 +376,15 @@ wired into the production Flutter page renderer by default.
 
 ## 10. Immediate feasibility risks
 
-- wgpu not currently in Cargo cache; first build requires crates.io fetch and
-  significant compile time (Vulkan/WGPU dependency tree). Must verify network,
-  MSRV, binary size and cross-platform feature flags.
+- wgpu 27.0.1 dependency tree builds in this workspace (release build minutes,
+  not benchmarked); binary size, cross-platform feature parity and MSRV still
+  need an audit before enabling by default.
 - PRoot/no `/dev/dri` may allow lavapipe CPU Vulkan only; results must label
   adapter type honestly and not be presented as hardware GPU performance.
 - Flutter Linux texture registration APIs vary by Flutter version; if direct
   surface sharing is unavailable, fallback offscreen readback is slower and
   must be measured.
-- GPU text shaping is a separate project from Flutter/Skia; font quality/
-  complex scripts must be validated before rendering text natively.
+- GPU text is now wired for one configured DejaVu/FreeSans face and basic
+  Latin/mixed-bidi tests; Bengali complex shaping, font family/bold/italic
+  matching, subpixel/color glyphs and quality parity with Flutter/Skia remain
+  unverified.

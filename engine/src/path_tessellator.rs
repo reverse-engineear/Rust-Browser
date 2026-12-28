@@ -912,7 +912,9 @@ pub fn tessellate_svg_shape(
         Mesh::default()
     };
     let mut stroke_mesh = Mesh::default();
-    if stroke_style.is_some() || stroke_color.is_some() {
+    if (stroke_style.is_some() || stroke_color.is_some())
+        && (stroke_style.is_some() || stroke_width > 0.0)
+    {
         let mut st = stroke_style.cloned().unwrap_or_default();
         st.width = if st.width > 0.0 && stroke_style.is_some() {
             st.width

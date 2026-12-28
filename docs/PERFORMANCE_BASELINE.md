@@ -24,7 +24,7 @@ These are functional verification timings, not browser benchmarks:
 | Suite | Latest observed |
 |---|---|
 | Rust default `cargo test` (debug, Boa single dedicated thread) | 398 s for lib **331 passed**, plus 2 bin + 5 perf + 3 fuzz + 5 incremental_layout passed in full run (2026-12-29) |
-| Rust `cargo test --features wgpu` | lib **389 passed** (381 s); integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed |
+| Rust `cargo test --features wgpu` | lib **392 passed**; integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed |
 | Rust `cargo test --test fuzz_smoke` | 3 passed, 14.82 s in full run (budget 35 s overall / 8 s per case) |
 | Rust `cargo test --bins` / perf integration | 2 bin passed, 5 perf tests passed |
 | Flutter `fl.sh test --no-pub` | **1180 passed**, ~3–5 min wall (includes 17 WPT-runner tests) |
@@ -54,11 +54,12 @@ llvmpipe CPU Vulkan.
 
 | Work item | Measurement |
 |---|---|
-| Full wgpu offscreen graphics pipeline (`--features wgpu`, release `wgpu_probe --width 640 --height 480 --frames 15 --scene demo --json`) | Adapter `llvmpipe (LLVM 22.1.2, 128 bits)`, `wgpu_vulkan`, CPU; init 1714.77 ms (includes lavapipe startup), frame median **8260.31 µs**, p95 12115.57 µs; CPU prepare 50 µs, render 543 µs, readback **7356 µs**; 6 draw calls, 9 primitives, 36 vertices, 1 texture; checksum `70815ca9ba1c1e4b`; `pathCheckOk`/`resizedOk`/`lostBlocked`/`recoveredOk`/`texturePreservedOk`/`shutdownOk` all true. Readback dominates; not hardware GPU. |
-| wgpu graphics pipeline tests | `cargo test --features wgpu --lib` **389 passed**; feature integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed. Tests cover SDF primitives/gradients/shadows/blends/triangles/texture fit/tint/clip/transforms/recovery/batching caps. |
+| Full wgpu offscreen graphics pipeline (`--features wgpu`, release `wgpu_probe --width 640 --height 480 --frames 15 --scene demo --json`) | Adapter `llvmpipe (LLVM 22.1.2, 128 bits)`, `wgpu_vulkan`, CPU; init 1714.77 ms (includes lavapipe startup), frame median **8260.31 µs**, p95 12115.57 µs; CPU prepare 50 µs, render 543 µs, readback **7356 µs**; 6 draw calls, 9 primitives, 36 vertices, 1 texture; checksum `70815ca9ba1c1e4b`; `pathCheckOk`/`resizedOk`/`lostBlocked`/`recoveredOk`/`texturePreservedOk`/`shutdownOk` all true. Readback dominates; not hardware GPU. Final-source rerun: frame median 8459.43 µs, p95 34282.66 µs, CPU 69 µs, render 709 µs, readback 7527 µs; same checksum. |
+| Integrated wgpu scene (native text + SVG path + decoded PNG; release `wgpu_probe --width 640 --height 480 --frames 15 --scene integrated --json`) | Adapter llvmpipe CPU Vulkan; init 1598.65 ms; frame median **10880.62 µs**, p95 14441.72 µs; CPU prepare **858 µs**, render 713 µs, readback **9326 µs**; 9 draw calls, 26 primitives, 103 vertices, 3 textures; `fontsLoaded` 2; checksum `83ab83de8246dc78`; `imageDecodeOk`/`svgPathOk`/`textOk`/`pathCheckOk`/resize/loss/recovery/texture-preserved/shutdown all true. Per-frame shaping + SVG tessellation are not cached yet; readback dominates. |
+| wgpu graphics pipeline tests | `cargo test --features wgpu --lib` **392 passed**; feature integration `wgpu_proto` 3 passed, `incremental_layout` 5 passed, `engine_perf` 5 passed. Tests cover SDF primitives/gradients/shadows/blends/triangles/texture fit/tint/clip/transforms/recovery/batching caps plus native text glyph pixels/atlas recovery, SVG path fill/stroke pixels, and decoded PNG upload/render. |
 | Incremental layout cache (`html.rs` revision + `LayoutCache` + FFI scene cache) | Debug synthetic 451-box document: full layout ~43.6 ms vs 25 cached scene reads ~54.3 ms (~20× faster per read); whole-document invalidation still used on dirty revisions. |
-| Rust text engine (`fontdue`/`rustybuzz`/`unicode-bidi` + glyph atlas) | 6 tests pass with system DejaVu/FreeSans; includes shaping, wrap/alignment, RTL/mixed runs, atlas packing/dirty/eviction; not integrated into wgpu text painting, no Bengali font available in this environment. |
-| Image cache / SVG path tessellation | `image_cache::tests` 21 passed (PNG/JPEG/WebP/GIF, caps, LRU, resource table, concurrency); `path_tessellator::tests` 9 passed (SVG parser, fill/stroke, transforms, shapes). Separate modules, not yet wired into renderer draw commands. |
+| Rust text engine (`fontdue`/`rustybuzz`/`unicode-bidi` + glyph atlas) | 6 tests pass with system DejaVu/FreeSans; includes shaping, wrap/alignment, RTL/mixed runs, atlas packing/dirty/eviction. Now wired into offscreen `renderer_wgpu` (`set_font_database`/`load_system_fonts` + 1024² RGBA atlas upload); no Bengali font available in this environment; renderer uses one configured face. |
+| Image cache / SVG path tessellation | `image_cache::tests` 21 passed (PNG/JPEG/WebP/GIF, caps, LRU, resource table, concurrency); `path_tessellator::tests` 9 passed (SVG parser, fill/stroke, transforms, shapes). Both wired into offscreen wgpu: `upload_encoded_image` decodes before upload; `SvgShape::Path` is tessellated and emitted through the triangle pipeline. |
 | Linux Flutter GPU surface | Rust `gpu_surface` 13 tests + Flutter `gpu_surface_test.dart` 23 tests pass; `scripts/check_gpu_surface_linux.sh` **178 static checks** pass (including g++ syntax). Readback-to-`FlPixelBufferTexture`; no live X11 runtime check and no zero-copy claim. |
 | WPT-style runner local adapter fixtures | 7 files: 5 passed, 1 expected failure, 1 unsupported; 12 tests (11 pass, 1 expected fail, 0 timeouts); targeted Flutter tests 17 pass. Local fixture results only, not upstream WPT coverage. |
 
@@ -120,7 +121,7 @@ Phase performance work adds/uses:
   `--quick`, `--json`, RSS.
 - `engine/src/bin/wgpu_probe.rs` — implemented wgpu adapter/device init,
   frame render/readback timings, resize/device-loss/cleanup, pixel checksum
-  and JSON output (see §2c).
+  and JSON output (`--scene demo|integrated`; see §2c).
 
 **Run and record actual outputs of these tools after the current performance
 batch lands; do not extrapolate numbers.** Update this document with the

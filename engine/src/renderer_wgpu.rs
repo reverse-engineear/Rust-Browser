@@ -14,35 +14,47 @@
 //! * 2D affine transforms (`PushTransform`/`PopLayer`), including rotation,
 //!   scale, shear and translation, around the display-list origin.
 //! * Colored triangle/path pipeline (alpha triangles) exposed publicly via
-//!   [`WgpuRenderer::render_path_triangles`] and used for basic SVG shapes
-//!   (`rect`, `circle`, `line`). Full SVG path parsing/tessellation is owned
-//!   by the separate `path_tessellator` module and is not integrated here.
+//!   [`WgpuRenderer::render_path_triangles`], used for basic SVG shapes
+//!   (`rect`/`circle`/`line`) and full `SvgShape::Path` data via
+//!   `path_tessellator` (lyon fill/stroke tessellation, curves/arcs,
+//!   transforms, bounded caps).
 //! * RGBA8 texture pipeline: upload/update/destroy, URI lookup for image boxes,
 //!   `object-fit` (fill/contain/cover/none/scale-down), tint and opacity.
-//!   Image decoding/caching from URLs is owned by the separate `image_cache`
-//!   module; this renderer accepts raw RGBA8 pixels only.
+//!   [`WgpuRenderer::upload_encoded_image`] decodes PNG/JPEG/WebP/GIF through
+//!   the `image_cache` module before upload; raw RGBA upload remains available.
+//! * Text: optional `text_engine` integration (`set_font_database` /
+//!   `load_system_fonts`) shapes text with rustybuzz + unicode-bidi, rasterizes
+//!   glyphs with fontdue into a bounded alpha glyph atlas uploaded as an RGBA
+//!   texture, and draws glyph quads through the texture pipeline. Without a
+//!   configured font database, text boxes paint their background only.
 //! * Per-frame batched vertex/index buffers + dynamic uniform batches keyed by
 //!   clip state, pipeline/blend pipeline cache, bounded vertex/index/texture
 //!   caps, resize recreation, device-loss recovery that preserves texture
 //!   payloads from CPU backups when within the backup cap, and timing/stats.
-//!
-//! Text shaping/rasterization is intentionally NOT implemented here (see the
-//! separate `text_engine` module); text boxes paint their background only.
 
 #![cfg(feature = "wgpu")]
 
 use crate::display_list::{DisplayList, PaintCommand};
+use crate::path_tessellator::{tessellate_svg_shape, MeshCaps};
 use crate::renderer::{
     FrameInfo, PresentStats, RenderStats, Renderer, RendererCapabilities, RendererConfig,
     RendererError, RendererInfo, RendererKind, RendererStatus, ResourceId, TextureDesc,
 };
 use crate::scene::{BoxKind, SceneBox, SvgShape};
+use crate::text_engine::{
+    AtlasGlyph, FontDatabase, GlyphAtlas, GlyphKey, ShapedGlyph, TextAlign, TextDirection,
+    TextEngine, TextStyle,
+};
+use lyon::tessellation::FillRule;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::Instant;
 
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Glyph atlas dimension used by the native wgpu text path (bounded alpha
+/// shelf atlas; uploaded as RGBA with white RGB + coverage alpha).
+const GLYPH_ATLAS_DIMENSION: u32 = 1024;
 
 /// Maximum number of simultaneously active nested clips carried in uniforms.
 pub const MAX_CLIPS: usize = 8;
@@ -813,9 +825,33 @@ struct TextureRecord {
     cpu_data: Option<Vec<u8>>,
 }
 
+struct TextState {
+    engine: TextEngine,
+    atlas: GlyphAtlas,
+    atlas_texture: Option<ResourceId>,
+    uploaded_version: u64,
+}
+
+struct PreparedGlyph {
+    glyph: ShapedGlyph,
+    atlas: Option<AtlasGlyph>,
+    px: f32,
+}
+
+struct PreparedLine {
+    left: f32,
+    glyphs: Vec<PreparedGlyph>,
+}
+
+struct PreparedText {
+    lines: Vec<PreparedLine>,
+}
+
 struct BuildCtx<'a> {
     uri_map: &'a HashMap<String, ResourceId>,
     textures: &'a HashMap<ResourceId, TextureRecord>,
+    prepared_text: &'a HashMap<u32, PreparedText>,
+    glyph_atlas: Option<(ResourceId, u32)>,
 }
 
 impl<'a> BuildCtx<'a> {
@@ -1240,6 +1276,84 @@ fn parse_box_paint(b: &SceneBox) -> Option<BoxPaint> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_text_glyphs(
+    bld: &mut FrameBuilder,
+    st: &BuildState,
+    b: &SceneBox,
+    prepared: &PreparedText,
+    color_css: &str,
+    opacity: f32,
+    blend: BlendMode,
+    glyph_atlas: Option<(ResourceId, u32)>,
+) {
+    let Some((atlas_tex, atlas_dim)) = glyph_atlas else {
+        return;
+    };
+    if atlas_dim == 0 || st.clip_empty {
+        return;
+    }
+    let mut color = parse_css_color(color_css).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    color[3] *= opacity;
+    if color[3] <= 0.0 {
+        return;
+    }
+    let inv_dim = 1.0 / atlas_dim as f32;
+    for line in &prepared.lines {
+        for pg in &line.glyphs {
+            let Some(atlas) = &pg.atlas else {
+                continue;
+            };
+            let rect = atlas.rect;
+            if rect.is_empty() {
+                continue;
+            }
+            let m = &atlas.metrics;
+            let w = m.width as f32;
+            let h = m.height as f32;
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            // ShapedGlyph.x includes shaping offset; y is baseline from text
+            // top. Fontdue metrics use positive-up ymin, so convert to y-down.
+            let gx = b.x + line.left + pg.glyph.x + m.xmin as f32;
+            let gy = b.y + pg.glyph.y - pg.glyph.y_offset - m.ymin as f32 - h;
+            let layout = [
+                [gx, gy],
+                [gx + w, gy],
+                [gx + w, gy + h],
+                [gx, gy + h],
+            ];
+            let mut pos = [[0.0f32; 2]; 4];
+            for i in 0..4 {
+                pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
+            }
+            let local = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+            let u0 = rect.x as f32 * inv_dim;
+            let v0 = rect.y as f32 * inv_dim;
+            let u1 = (rect.x + rect.width) as f32 * inv_dim;
+            let v1 = (rect.y + rect.height) as f32 * inv_dim;
+            let uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+            bld.push_quad(
+                PipelineKey { kind: PipelineKind::Image, blend },
+                st.clip_state_idx,
+                st.clip_empty,
+                st.scissor,
+                Some(atlas_tex),
+                pos,
+                local,
+                uv,
+                color,
+                ZERO4,
+                ZERO4,
+                ZERO4,
+                [w, h],
+                ZERO4,
+            );
+        }
+    }
+}
+
 fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildCtx<'_>) {
     let opacity = if b.opacity.is_finite() { b.opacity.clamp(0.0, 1.0) } else { 1.0 };
     if opacity <= 0.0 {
@@ -1297,11 +1411,18 @@ fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildC
                     }
                 }
             }
+            if let BoxKind::Text { color, .. } = &b.kind {
+                if let Some(prepared) = ctx.prepared_text.get(&b.id) {
+                    emit_text_glyphs(
+                        bld, st, b, prepared, color, opacity, blend, ctx.glyph_atlas,
+                    );
+                }
+            }
         }
     }
 }
 
-// --- SVG basic shapes via colored-triangle pipeline (paths excluded) --------
+// --- SVG shapes via colored-triangle pipeline (basic shapes + full paths) ---
 
 fn svg_color(opt: &Option<String>) -> Option<[f32; 4]> {
     opt.as_deref().and_then(parse_css_color).filter(|c| c[3] > 0.0)
@@ -1393,7 +1514,47 @@ fn paint_svg_shapes(
     for shape in shapes {
         match shape {
             SvgShape::Path { .. } => {
-                // Full SVG path parsing/tessellation is owned by path_tessellator.
+                let caps = MeshCaps {
+                    max_vertices: 100_000,
+                    max_indices: 200_000,
+                    tolerance: 0.2,
+                    fill_rule: FillRule::NonZero,
+                };
+                let mesh = match tessellate_svg_shape(shape, FillRule::NonZero, None, &caps) {
+                    Ok(mesh) => mesh,
+                    Err(_) => continue,
+                };
+                let map_pt = |p: crate::path_tessellator::Vertex2d| -> [f32; 2] {
+                    [b.x + (p.x - vx) * sx, b.y + (p.y - vy) * sy]
+                };
+                let fill_col = mesh
+                    .fill_color
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .filter(|c| c[3] > 0.0);
+                if let Some(col) = fill_col {
+                    for i in 0..mesh.fill.triangles() {
+                        if let Some([a, bb, c]) = mesh.fill.triangle(i) {
+                            emit_layout_tri(
+                                bld, st, blend, map_pt(a), map_pt(bb), map_pt(c), col, opacity,
+                            );
+                        }
+                    }
+                }
+                let stroke_col = mesh
+                    .stroke_color
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .filter(|c| c[3] > 0.0);
+                if let Some(col) = stroke_col {
+                    for i in 0..mesh.stroke.triangles() {
+                        if let Some([a, bb, c]) = mesh.stroke.triangle(i) {
+                            emit_layout_tri(
+                                bld, st, blend, map_pt(a), map_pt(bb), map_pt(c), col, opacity,
+                            );
+                        }
+                    }
+                }
             }
             SvgShape::Rect { x, y, w, h, fill, stroke, stroke_width, tf, .. } => {
                 if *w <= 0.0 || *h <= 0.0 {
@@ -1823,14 +1984,25 @@ fn create_texture_gpu(
     GpuTexture { texture, _view: view, bind_group }
 }
 
+/// Convert the text engine's alpha-only coverage atlas into straight-alpha
+/// RGBA8 pixels (white RGB + coverage alpha) for the texture pipeline.
+fn glyph_atlas_to_rgba(coverage: &[u8], dimension: u32) -> Vec<u8> {
+    let count = (dimension as usize).saturating_mul(dimension as usize);
+    let expected = count.min(coverage.len());
+    let mut out = Vec::with_capacity(expected * 4);
+    for &a in coverage.iter().take(count) {
+        out.extend_from_slice(&[255, 255, 255, a]);
+    }
+    out
+}
+
 fn write_rgba_texture(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
     data: &[u8],
-) {
-    let unpadded = width as usize * 4;
+) {    let unpadded = width as usize * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
     let padded = (unpadded + align - 1) / align * align;
     let layout = wgpu::TexelCopyBufferLayout {
@@ -2074,6 +2246,7 @@ pub struct WgpuRenderer {
     backend_error: Option<String>,
     textures: HashMap<ResourceId, TextureRecord>,
     uri_map: HashMap<String, ResourceId>,
+    text: Option<TextState>,
     next_resource_id: u64,
     frame_index: u64,
     last_stats: Option<RenderStats>,
@@ -2151,6 +2324,7 @@ impl WgpuRenderer {
             backend_error: None,
             textures: HashMap::new(),
             uri_map: HashMap::new(),
+            text: None,
             next_resource_id: 1,
             frame_index: 0,
             last_stats: None,
@@ -2195,6 +2369,182 @@ impl WgpuRenderer {
         self.textures.len()
     }
 
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    pub fn glyph_atlas_entries(&self) -> usize {
+        self.text.as_ref().map_or(0, |t| t.atlas.len())
+    }
+
+    /// Enable native `text_engine` shaping/rasterization using an explicit font
+    /// database. The glyph atlas is bounded (`GLYPH_ATLAS_DIMENSION²` alpha
+    /// entries) and uploaded lazily as an RGBA texture on render.
+    pub fn set_font_database(&mut self, db: FontDatabase) -> Result<(), RendererError> {
+        if !self.initialized {
+            return Err(RendererError::NotInitialized);
+        }
+        if db.is_empty() {
+            return Err(RendererError::Unsupported(
+                "font database is empty; supply at least one font face".into(),
+            ));
+        }
+        let atlas = GlyphAtlas::new(GLYPH_ATLAS_DIMENSION)
+            .map_err(|e| RendererError::Backend(format!("glyph atlas: {e}")))?;
+        if let Some(old) = self.text.take() {
+            if let Some(id) = old.atlas_texture {
+                self.destroy_resource(id);
+            }
+        }
+        self.text = Some(TextState {
+            engine: TextEngine::new(db),
+            atlas,
+            atlas_texture: None,
+            uploaded_version: u64::MAX,
+        });
+        Ok(())
+    }
+
+    /// Load the available system font candidates from `text_engine` and enable
+    /// native text rendering. Returns the number of loaded faces (0 = no font
+    /// found; text rendering remains disabled, callers get an honest count).
+    pub fn load_system_fonts(&mut self) -> Result<usize, RendererError> {
+        if !self.initialized {
+            return Err(RendererError::NotInitialized);
+        }
+        let db = FontDatabase::load_available_system_fonts();
+        let count = db.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        self.set_font_database(db)?;
+        Ok(count)
+    }
+
+    fn prepare_text_layout(
+        &mut self,
+        list: &DisplayList,
+    ) -> Result<HashMap<u32, PreparedText>, RendererError> {
+        let Some(state) = self.text.as_mut() else {
+            return Ok(HashMap::new());
+        };
+        let mut pending: Vec<(u32, PreparedText)> = Vec::new();
+        for cmd in &list.commands {
+            let PaintCommand::DrawBox(b) = cmd else {
+                continue;
+            };
+            let BoxKind::Text {
+                text,
+                font_size,
+                align,
+                nowrap,
+                letter_spacing,
+                word_spacing,
+                ..
+            } = &b.kind
+            else {
+                continue;
+            };
+            if text.trim().is_empty()
+                || !font_size.is_finite()
+                || *font_size <= 0.0
+                || !b.w.is_finite()
+                || b.w <= 0.0
+            {
+                continue;
+            }
+            let align = match align.trim().to_ascii_lowercase().as_str() {
+                "right" | "end" => TextAlign::Right,
+                "center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
+                _ => TextAlign::Left,
+            };
+            let direction = match b.direction.trim().to_ascii_lowercase().as_str() {
+                "rtl" => TextDirection::Rtl,
+                "ltr" => TextDirection::Ltr,
+                _ => TextDirection::Auto,
+            };
+            let style = TextStyle {
+                font_size: *font_size,
+                font_index: 0,
+                direction,
+                align,
+                letter_spacing: if letter_spacing.is_finite() { *letter_spacing } else { 0.0 },
+                word_spacing: if word_spacing.is_finite() { *word_spacing } else { 0.0 },
+                line_height: None,
+                max_width: if *nowrap { None } else { Some(b.w) },
+            };
+            let shaped = match state.engine.shape(text, &style, None) {
+                Ok(shaped) => shaped,
+                Err(_) => continue,
+            };
+            let mut lines = Vec::new();
+            for line in &shaped.lines {
+                let mut glyphs = Vec::with_capacity(line.glyphs.len());
+                for g in &line.glyphs {
+                    let _ = state.atlas.rasterize_glyph(&state.engine.db, g, *font_size);
+                    glyphs.push(PreparedGlyph {
+                        glyph: g.clone(),
+                        atlas: None,
+                        px: *font_size,
+                    });
+                }
+                lines.push(PreparedLine { left: line.left, glyphs });
+            }
+            pending.push((b.id, PreparedText { lines }));
+        }
+        // Resolve atlas entries after the whole batch so any eviction/reset
+        // during rasterization cannot leave stale rects; missing glyphs are
+        // skipped honestly rather than drawing garbage.
+        let mut out = HashMap::with_capacity(pending.len());
+        for (id, mut pt) in pending {
+            for line in &mut pt.lines {
+                for pg in &mut line.glyphs {
+                    let key = GlyphKey::new(pg.glyph.font_index, pg.glyph.glyph_id, pg.px);
+                    pg.atlas = state.atlas.peek(&key);
+                }
+            }
+            out.insert(id, pt);
+        }
+        Ok(out)
+    }
+
+    fn sync_glyph_atlas_texture(
+        &mut self,
+    ) -> Result<Option<(ResourceId, u32)>, RendererError> {
+        let Some(st) = self.text.as_ref() else {
+            return Ok(None);
+        };
+        let dim = st.atlas.dimension();
+        let existing = st.atlas_texture;
+        let version = st.atlas.version();
+        let need_upload = st.uploaded_version != version;
+        let id = if let Some(id) = existing {
+            id
+        } else {
+            let id = self.create_texture(TextureDesc {
+                width: dim,
+                height: dim,
+                label: "glyph_atlas".into(),
+            })?;
+            if let Some(st) = self.text.as_mut() {
+                st.atlas_texture = Some(id);
+            }
+            id
+        };
+        if need_upload {
+            let bytes = {
+                let st = self.text.as_ref().unwrap();
+                glyph_atlas_to_rgba(st.atlas.atlas_data(), dim)
+            };
+            self.update_texture(id, &bytes)?;
+            if let Some(st) = self.text.as_mut() {
+                st.uploaded_version = version;
+            }
+        }
+        Ok(Some((id, dim)))
+    }
+
     /// Test hook to exercise device-loss state/recovery without crashing the
     /// process. Real devices set `DeviceLost` when poll/map fails.
     pub fn simulate_device_lost_for_test(&mut self) {
@@ -2221,7 +2571,7 @@ impl WgpuRenderer {
                 gpu_rendering: true,
                 offscreen_readback: true,
                 scene_json_compatible: false,
-                supports_text: false,
+                supports_text: self.text.is_some(),
                 supports_images: true,
                 supports_canvas: false,
                 supports_device_recovery: true,
@@ -2328,6 +2678,22 @@ impl WgpuRenderer {
             }
         }
         Ok(id)
+    }
+
+    /// Decode PNG/JPEG/WebP/GIF bytes through `image_cache` (strict caps,
+    /// straight RGBA8) and upload as a texture bound to `uri`. Invalid or
+    /// oversized images fail without allocating a texture resource.
+    pub fn upload_encoded_image(
+        &mut self,
+        bytes: &[u8],
+        uri: &str,
+    ) -> Result<ResourceId, RendererError> {
+        if !self.initialized {
+            return Err(RendererError::NotInitialized);
+        }
+        let decoded = crate::image_cache::decode_image(bytes)
+            .map_err(|e| RendererError::Backend(format!("image decode: {e}")))?;
+        self.upload_rgba_texture(decoded.width, decoded.height, &decoded.rgba, uri)
     }
 
     /// Associate a texture resource with a URI string (for image box `src`).
@@ -2930,8 +3296,15 @@ impl Renderer for WgpuRenderer {
             (gpu.width as f32, gpu.height as f32)
         };
         let prep_start = Instant::now();
+        let prepared_text = self.prepare_text_layout(list)?;
+        let glyph_atlas = self.sync_glyph_atlas_texture()?;
         let builder = {
-            let ctx = BuildCtx { uri_map: &self.uri_map, textures: &self.textures };
+            let ctx = BuildCtx {
+                uri_map: &self.uri_map,
+                textures: &self.textures,
+                prepared_text: &prepared_text,
+                glyph_atlas,
+            };
             build_scene_frame(list, &ctx, width, height)
         };
         let cpu_prepare_us = prep_start.elapsed().as_micros() as u64;
@@ -3085,6 +3458,11 @@ impl Renderer for WgpuRenderer {
             }
         }
         self.recoveries = self.recoveries.saturating_add(1);
+        if let Some(st) = self.text.as_mut() {
+            // Force one atlas upload after recovery even if the CPU backup
+            // was skipped by the global backup cap.
+            st.uploaded_version = u64::MAX;
+        }
         Ok(())
     }
 
@@ -3116,6 +3494,10 @@ impl Renderer for WgpuRenderer {
         self.gpu = None;
         self.textures.clear();
         self.uri_map.clear();
+        if let Some(st) = self.text.as_mut() {
+            st.atlas_texture = None;
+            st.uploaded_version = u64::MAX;
+        }
         self.last_rgba = None;
         self.last_stats = None;
         self.initialized = false;
@@ -3632,6 +4014,202 @@ mod tests {
         assert_eq!(rgba_px(rgba, 300, 220, 160), [153, 0, 255, 255]);
         assert_eq!(rgba_px(rgba, 300, 190, 145), [255, 255, 255, 255]);
         assert_eq!(rgba_px(rgba, 300, 241, 181), [153, 0, 255, 255]);
+        r.shutdown();
+    }
+
+    fn simple_box(id: u32, x: f32, y: f32, w: f32, h: f32, kind: BoxKind) -> SceneBox {
+        SceneBox {
+            id,
+            dom_id: id,
+            x,
+            y,
+            w,
+            h,
+            opacity: 1.0,
+            tf: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            sticky: false,
+            sticky_top: 0.0,
+            sticky_bottom: 0.0,
+            animation: None,
+            filter: None,
+            clip_path: None,
+            mask_image: None,
+            transition: None,
+            fixed: false,
+            z_index: 0,
+            direction: "ltr".into(),
+            unicode_bidi: "normal".into(),
+            bg_image: None,
+            bg_size: String::new(),
+            bg_position: String::new(),
+            bg_repeat: String::new(),
+            blend_mode: String::new(),
+            bg_blend_mode: String::new(),
+            radius_corners: None,
+            meta: crate::scene::BoxMeta::default(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn text_shaping_raster_atlas_and_glyph_pixels_if_adapter_available() {
+        let Some(mut r) = gpu_renderer(320, 240) else { return };
+        let db = FontDatabase::load_available_system_fonts();
+        if db.is_empty() {
+            eprintln!("SKIP wgpu text test: no system font available");
+            return;
+        }
+        assert!(!r.info().capabilities.supports_text);
+        r.set_font_database(db).unwrap();
+        assert!(r.has_text());
+        assert!(r.info().capabilities.supports_text);
+        assert!(r.set_font_database(FontDatabase::new()).is_err());
+
+        let text_box = simple_box(
+            1,
+            20.0,
+            20.0,
+            280.0,
+            120.0,
+            BoxKind::Text {
+                text: "wgpu text\nRust 123".into(),
+                font_size: 32.0,
+                bold: false,
+                color: "#112233".into(),
+                bg: None,
+                align: "left".into(),
+                href: None,
+                nowrap: false,
+                italic: false,
+                underline: false,
+                strike: false,
+                white_space: "normal".into(),
+                line_clamp: None,
+                ellipsis: false,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
+                font_family: "DejaVu Sans".into(),
+                radius: 0.0,
+            },
+        );
+        let mut scene = crate::scene::Scene::empty(320.0);
+        scene.height = 240.0;
+        scene.background = "#ffffff".into();
+        scene.boxes.push(text_box);
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        let stats = r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        assert!(stats.textures_used >= 1);
+        assert!(r.glyph_atlas_entries() > 0);
+        assert!(r.texture_count() >= 1);
+        let rgba = r.last_rgba().unwrap();
+        assert_eq!(rgba_px(rgba, 320, 2, 2), [255, 255, 255, 255]);
+        let mut dark = 0usize;
+        for y in 20..170 {
+            for x in 20..300 {
+                let p = rgba_px(rgba, 320, x, y);
+                if p[0] < 120 && p[1] < 140 && p[2] < 160 {
+                    dark += 1;
+                }
+            }
+        }
+        assert!(dark > 30, "expected dark glyph pixels, got {dark}");
+        // Deterministic second frame; atlas is no longer dirty but still draws.
+        let first = rgba.to_vec();
+        r.render(&dl, FrameInfo { frame_index: 2, time_ms: 0.0 }).unwrap();
+        assert_eq!(first, r.last_rgba().unwrap());
+        // Recovery forces atlas texture reupload from CPU backup.
+        r.simulate_device_lost_for_test();
+        assert!(r.render(&dl, FrameInfo::default()).is_err());
+        r.recover_device().unwrap();
+        r.render(&dl, FrameInfo { frame_index: 3, time_ms: 0.0 }).unwrap();
+        assert!(r.glyph_atlas_entries() > 0);
+        let recovered = r.last_rgba().unwrap();
+        let dark_after = (20..170)
+            .flat_map(|y| (20..300).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = rgba_px(recovered, 320, x, y);
+                p[0] < 120 && p[1] < 140 && p[2] < 160
+            })
+            .count();
+        assert!(dark_after > 30);
+        r.shutdown();
+    }
+
+    #[test]
+    fn svg_path_tessellation_renders_pixels_if_adapter_available() {
+        let Some(mut r) = gpu_renderer(180, 160) else { return };
+        let path = SvgShape::Path {
+            d: "M0 0 L100 0 L0 100 Z".into(),
+            fill: Some("#ff0000".into()),
+            stroke: Some("#0000ff".into()),
+            stroke_width: 3.0,
+            tf: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        };
+        let mut scene = crate::scene::Scene::empty(180.0);
+        scene.height = 160.0;
+        scene.background = "#ffffff".into();
+        scene.boxes.push(simple_box(
+            1,
+            20.0,
+            20.0,
+            120.0,
+            120.0,
+            BoxKind::Svg { view_box: (0.0, 0.0, 100.0, 100.0), shapes: vec![path] },
+        ));
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        let stats = r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        assert!(stats.primitives >= 2);
+        let rgba = r.last_rgba().unwrap();
+        // Interior of triangle in layout coords (~svg 20,20 => 44,44).
+        assert_eq!(rgba_px(rgba, 180, 44, 44), [255, 0, 0, 255]);
+        // Outside hypotenuse (~svg 80,80 => 116,116) stays white.
+        assert_eq!(rgba_px(rgba, 180, 116, 116), [255, 255, 255, 255]);
+        // Background outside box.
+        assert_eq!(rgba_px(rgba, 180, 2, 2), [255, 255, 255, 255]);
+        r.shutdown();
+    }
+
+    #[test]
+    fn encoded_image_decode_upload_and_render_if_adapter_available() {
+        use image::ImageEncoder as _;
+        let Some(mut r) = gpu_renderer(160, 120) else { return };
+        let mut rgba = Vec::new();
+        for _ in 0..4 * 4 {
+            rgba.extend_from_slice(&[0u8, 200, 0, 255]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&rgba, 4, 4, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let id = r.upload_encoded_image(&png, "unit://decoded.png").unwrap();
+        assert!(matches!(
+            r.upload_encoded_image(b"not an image", "unit://bad"),
+            Err(RendererError::Backend(_))
+        ));
+        assert_eq!(r.texture_count(), 1);
+        let mut scene = crate::scene::Scene::empty(160.0);
+        scene.height = 120.0;
+        scene.background = "#ffffff".into();
+        let mut b = simple_box(
+            1,
+            20.0,
+            20.0,
+            80.0,
+            80.0,
+            BoxKind::Image { src: "unit://decoded.png".into(), alt: "decoded".into() },
+        );
+        b.meta.object_fit = Some("fill".into());
+        scene.boxes.push(b);
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        let stats = r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        assert!(stats.textures_used >= 1);
+        let rgba = r.last_rgba().unwrap();
+        assert_eq!(rgba_px(rgba, 160, 50, 50), [0, 200, 0, 255]);
+        assert_eq!(rgba_px(rgba, 160, 2, 2), [255, 255, 255, 255]);
+        r.destroy_resource(id);
         r.shutdown();
     }
 }

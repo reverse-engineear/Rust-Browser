@@ -479,6 +479,13 @@ impl GlyphAtlas {
         None
     }
 
+    /// Immutable lookup without touching LRU order. Callers use this after a
+    /// batch rasterization pass to resolve the current atlas rect (an eviction
+    /// during the pass may have invalidated earlier rects).
+    pub fn peek(&self, key: &GlyphKey) -> Option<AtlasGlyph> {
+        self.entries.get(key).cloned()
+    }
+
     pub fn take_dirty_rects(&mut self) -> Vec<GlyphRect> {
         std::mem::take(&mut self.dirty_rects)
     }
@@ -880,6 +887,12 @@ impl TextEngine {
                 }
             }
             line.top = y;
+            // ShapedGlyph.y and ShapedLine.baseline are documented as
+            // positions from the text top, so offset subsequent lines.
+            for g in &mut line.glyphs {
+                g.y += y;
+            }
+            line.baseline += y;
             y += line.height;
             lines.push(line);
         }
@@ -1004,6 +1017,9 @@ mod tests {
         let shaped = engine.shape("one\ntwo\nthree", &style, None).unwrap();
         assert_eq!(shaped.lines.len(), 3);
         assert!(shaped.height >= 3.0 * 12.0);
+        assert!(shaped.lines[1].baseline > shaped.lines[0].baseline);
+        assert!(shaped.lines[1].top > shaped.lines[0].top);
+        assert!(shaped.lines[1].glyphs[0].y > shaped.lines[0].glyphs[0].y);
         let huge = "x".repeat(MAX_TEXT_CHARS + 1);
         assert!(matches!(
             engine.shape(&huge, &style, None),

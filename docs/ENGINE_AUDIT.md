@@ -15,7 +15,7 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 ## 1. Measured verification baseline (this workspace)
 
 - Rust tests (2026-12-29): default `cargo test` **331 lib + 2 bin + 5 perf +
-  3 fuzz + 5 incremental_layout passed**; `--features wgpu` **389 lib + 3
+  3 fuzz + 5 incremental_layout passed**; `--features wgpu` **392 lib + 3
   wgpu_proto + 5 incremental_layout + 5 perf passed** (fuzz smoke 14.82 s).
 - Flutter tests: **1180 passed** (includes 17 WPT-runner tests; 1140 before
   next-phase additions; 1105 at initial audit); `flutter analyze --no-pub`
@@ -217,8 +217,10 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 1. **Web standards verification gap** — no upstream WPT/Test262 evidence; cannot
    claim Chromium/Gecko compatibility without it.
 2. **Renderer bottleneck** — scene JSON/string paint model + Flutter-only
-   painter; wgpu offscreen graphics pipeline exists but is not yet integrated
-   with text/images/paths, platform presentation or default painting.
+   painter; wgpu offscreen graphics pipeline now includes native text/path/
+   decoded-image rendering in the probe, but is not yet wired into platform
+   presentation or default `HomePage` painting, and filters/masks/layers/
+   typography parity remain incomplete.
 3. **JS performance** — Boa interpreter; JIT/engine evaluation needed for
    competitive JS-heavy sites.
 4. **Process isolation** — normal browsing is in-process; sandbox is opt-in
@@ -250,19 +252,26 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 ## 6. Phase 2/3/4/5 follow-up verification (2026-12-29)
 
 - **wgpu offscreen graphics pipeline (partial Phase 2):**
-  `renderer_wgpu.rs` now renders SDF rounded rects/borders, solid and
-  two-stop gradients, shadows, opacity/blend modes, nested clips, transforms,
-  alpha triangles/basic SVG shapes, RGBA textures with object-fit/tint, and
-  handles batching/caps/resize/device-loss recovery. Evidence: 9 renderer unit
-  tests + 3 `wgpu_proto` integration tests + real layout-to-wgpu readback test;
-  release probe 640×480 15 frames checksum `70815ca9ba1c1e4b`, frame median
-  8.26 ms (render 543 µs, readback 7.36 ms) on llvmpipe **CPU** Vulkan.
-- **Separate support modules:** `text_engine.rs` 6 tests (fontdue + rustybuzz +
-  unicode-bidi, wrapping/alignment, bounded dirty/LRU glyph atlas; DejaVu/
-  FreeSans; no Bengali font available), `image_cache.rs` 21 tests,
-  `path_tessellator.rs` 9 tests. These are **not** wired into wgpu rendering;
-  text boxes still paint background only, full SVG paths and decoded URL images
-  are not consumed.
+  `renderer_wgpu.rs` renders SDF rounded rects/borders, solid and two-stop
+  gradients, shadows, opacity/blend modes, nested clips, transforms, alpha
+  triangles/basic SVG shapes plus full SVG `path` tessellation through
+  `path_tessellator`, RGBA textures with object-fit/tint and `image_cache`
+  decode via `upload_encoded_image`, and native text shaping/rasterization/
+  glyph-atlas quads through `text_engine` (`set_font_database`/
+  `load_system_fonts`); batching/caps/resize/device-loss recovery. Evidence:
+  **12 renderer unit tests** (including native text/path/decoded-image pixel
+  tests) + 3 `wgpu_proto` integration tests + real layout-to-wgpu readback test;
+  `wgpu_probe --scene integrated` 640×480 passes imageDecodeOk/svgPathOk/
+  textOk on llvmpipe **CPU** Vulkan (checksum `83ab83de8246dc78`, frame median
+  10.88 ms, CPU prepare 858 µs, render 713 µs, readback 9.33 ms; see
+  `docs/PERFORMANCE_BASELINE.md` §2c).
+- **Support modules now wired into wgpu:** `text_engine.rs` 6 tests (fontdue +
+  rustybuzz + unicode-bidi, wrapping/alignment, bounded dirty/LRU glyph atlas;
+  DejaVu/FreeSans; no Bengali font available), `image_cache.rs` 21 tests,
+  `path_tessellator.rs` 9 tests. Limitations: renderer uses one configured
+  font face (no family/bold/italic matching, subpixel/color glyphs or Bengali
+  verification here), full-screen atlas uploads on dirty, 1024² atlas, and
+  filters/masks/layers remain unimplemented.
 - **Platform GPU surface (partial Phase 3):** Rust `gpu_surface` 13 tests +
   Flutter 23 tests; Linux `FlPixelBufferTexture` readback plugin passes 178
   static checks including g++ syntax. Not runtime-tested on X11/Wayland, not

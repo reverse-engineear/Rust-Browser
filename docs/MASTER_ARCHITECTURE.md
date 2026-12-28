@@ -123,8 +123,10 @@ scroll sync, extension rules). The Dart bridge is
    interactive overlays/forms/semantics. `RepaintBoundary`, Flutter Impeller/
    Skia GPU rasterization and image cache do the actual pixels; production page
    rendering still uses Flutter. An optional feature-gated Rust `wgpu` offscreen
-   pipeline (`renderer_wgpu.rs`) and Linux `FlPixelBufferTexture` readback
-   plugin exist but are not wired into default `HomePage` painting.
+   pipeline (`renderer_wgpu.rs`) integrates native `text_engine` glyphs,
+   `path_tessellator` SVG paths and `image_cache` decoded images in its probe,
+   and a Linux `FlPixelBufferTexture` readback plugin exists, but neither is
+   wired into default `HomePage` painting yet.
 6. Video/media frames are painted by Flutter overlays/cards (FFmpeg decoded
    RGBA or native MSE frame surface); Canvas 2D/WebGL/WebGPU commands can use
    the software rasterizer or a Flutter FragmentProgram/ImageShader GPU helper.

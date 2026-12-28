@@ -6,7 +6,8 @@
 //! Proves real adapter/device creation, offscreen rendered pixels/readback,
 //! Phase-2 graphics primitives (rounded bordered gradient cards, translucent
 //! overlays, shadows, clip/rotate transforms, uploaded RGBA texture, colored
-//! triangle/path input), resize, device-loss recovery with resource
+//! triangle/path input), optional integrated text/SVG-path/decoded-image scene
+//! (`--scene integrated`), resize, device-loss recovery with resource
 //! preservation and cleanup on the first available target platform (Linux
 //! Vulkan/lavapipe software adapter in this workspace).
 
@@ -71,7 +72,7 @@ fn parse_args() -> Args {
             "--software" => a.software = true,
             "--json" => a.json = true,
             "--help" | "-h" => {
-                println!("Usage: wgpu_probe [--width N] [--height N] [--frames N] [--out file.ppm] [--scene demo] [--software] [--json]");
+                println!("Usage: wgpu_probe [--width N] [--height N] [--frames N] [--out file.ppm] [--scene demo|integrated] [--software] [--json]");
                 std::process::exit(0);
             }
             _ => {}
@@ -86,6 +87,14 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
     let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
     sorted[idx.min(sorted.len() - 1)]
+}
+
+fn opt_bool(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    }
 }
 
 #[cfg(not(feature = "wgpu"))]
@@ -103,11 +112,15 @@ fn main() {
     use webengine::renderer_wgpu::{
         parse_css_color, probe_info, save_rgba_ppm, PathTriangle, WgpuRenderer,
     };
-    use webengine::scene::{BoxKind, BoxMeta, Scene, SceneBox};
+    use webengine::scene::{BoxKind, BoxMeta, Scene, SceneBox, SvgShape};
 
     let args = parse_args();
-    if args.scene != "demo" {
-        eprintln!("unknown scene '{}'; only 'demo' is supported", args.scene);
+    if args.scene != "demo" && args.scene != "integrated" {
+        eprintln!("unknown scene '{}'; supported scenes: demo, integrated", args.scene);
+        std::process::exit(2);
+    }
+    if args.scene == "integrated" && (args.width < 640 || args.height < 480) {
+        eprintln!("scene 'integrated' requires --width >= 640 and --height >= 480");
         std::process::exit(2);
     }
     let started = Instant::now();
@@ -274,6 +287,156 @@ fn main() {
         meta: image_meta,
         kind: BoxKind::Image { src: "probe://rgba4x4".into(), alt: "probe texture".into() },
     });
+    let mut fonts_loaded = 0usize;
+    if args.scene == "integrated" {
+        use image::ImageEncoder as _;
+        scene.width = args.width as f32;
+        scene.height = args.height as f32;
+        // 1) Decoded PNG uploaded through image_cache -> image texture box.
+        let mut png_rgba = Vec::new();
+        for _ in 0..4 * 4 {
+            png_rgba.extend_from_slice(&[0u8, 128, 255, 255]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&png_rgba, 4, 4, image::ExtendedColorType::Rgba8)
+            .expect("encode probe PNG");
+        renderer
+            .upload_encoded_image(&png, "probe://decoded.png")
+            .expect("decode/upload probe PNG");
+        let mut decoded_meta = BoxMeta::default();
+        decoded_meta.object_fit = Some("fill".into());
+        scene.boxes.push(SceneBox {
+            id: 9,
+            dom_id: 9,
+            x: 30.0,
+            y: 280.0,
+            w: 120.0,
+            h: 120.0,
+            opacity: 1.0,
+            tf: ident,
+            sticky: false,
+            sticky_top: 0.0,
+            sticky_bottom: 0.0,
+            animation: None,
+            filter: None,
+            clip_path: None,
+            mask_image: None,
+            transition: None,
+            fixed: false,
+            z_index: 0,
+            direction: "ltr".into(),
+            unicode_bidi: "normal".into(),
+            bg_image: None,
+            bg_size: String::new(),
+            bg_position: String::new(),
+            bg_repeat: String::new(),
+            blend_mode: String::new(),
+            bg_blend_mode: String::new(),
+            radius_corners: None,
+            meta: decoded_meta,
+            kind: BoxKind::Image { src: "probe://decoded.png".into(), alt: "decoded PNG".into() },
+        });
+
+        // 2) Full SVG path tessellated by path_tessellator.
+        scene.boxes.push(SceneBox {
+            id: 10,
+            dom_id: 10,
+            x: 180.0,
+            y: 280.0,
+            w: 140.0,
+            h: 140.0,
+            opacity: 1.0,
+            tf: ident,
+            sticky: false,
+            sticky_top: 0.0,
+            sticky_bottom: 0.0,
+            animation: None,
+            filter: None,
+            clip_path: None,
+            mask_image: None,
+            transition: None,
+            fixed: false,
+            z_index: 0,
+            direction: "ltr".into(),
+            unicode_bidi: "normal".into(),
+            bg_image: None,
+            bg_size: String::new(),
+            bg_position: String::new(),
+            bg_repeat: String::new(),
+            blend_mode: String::new(),
+            bg_blend_mode: String::new(),
+            radius_corners: None,
+            meta: BoxMeta::default(),
+            kind: BoxKind::Svg {
+                view_box: (0.0, 0.0, 100.0, 100.0),
+                shapes: vec![SvgShape::Path {
+                    d: "M0 0 L100 0 L50 100 Z".into(),
+                    fill: Some("#cc00cc".into()),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    tf: ident,
+                }],
+            },
+        });
+
+        // 3) Native text shaped/rasterized by text_engine + glyph atlas.
+        fonts_loaded = renderer.load_system_fonts().expect("load system fonts");
+        if fonts_loaded == 0 {
+            eprintln!("WGPU_PROBE_TEXT_UNAVAILABLE no system font found for integrated scene");
+            std::process::exit(3);
+        }
+        scene.boxes.push(SceneBox {
+            id: 11,
+            dom_id: 11,
+            x: 360.0,
+            y: 280.0,
+            w: 240.0,
+            h: 150.0,
+            opacity: 1.0,
+            tf: ident,
+            sticky: false,
+            sticky_top: 0.0,
+            sticky_bottom: 0.0,
+            animation: None,
+            filter: None,
+            clip_path: None,
+            mask_image: None,
+            transition: None,
+            fixed: false,
+            z_index: 0,
+            direction: "ltr".into(),
+            unicode_bidi: "normal".into(),
+            bg_image: None,
+            bg_size: String::new(),
+            bg_position: String::new(),
+            bg_repeat: String::new(),
+            blend_mode: String::new(),
+            bg_blend_mode: String::new(),
+            radius_corners: None,
+            meta: BoxMeta::default(),
+            kind: BoxKind::Text {
+                text: "wgpu text\nRust 123".into(),
+                font_size: 36.0,
+                bold: false,
+                color: "#112233".into(),
+                bg: None,
+                align: "left".into(),
+                href: None,
+                nowrap: false,
+                italic: false,
+                underline: false,
+                strike: false,
+                white_space: "normal".into(),
+                line_clamp: None,
+                ellipsis: false,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
+                font_family: "DejaVu Sans".into(),
+                radius: 0.0,
+            },
+        });
+    }
     let display_list = DisplayList::from_scene(&scene);
     display_list.validate().expect("valid display list");
 
@@ -373,6 +536,41 @@ fn main() {
     } else {
         eprintln!("probe note: pixel demo checks require width>=320 and height>=240");
     }
+    let mut image_decode_ok: Option<bool> = None;
+    let mut svg_path_ok: Option<bool> = None;
+    let mut text_ok: Option<bool> = None;
+    if args.scene == "integrated" {
+        let img_px = px(50, 300);
+        let img_ok = img_px == [0, 128, 255, 255];
+        if !img_ok {
+            failed.push(format!("decoded_image_px: got {img_px:?}, expected [0, 128, 255, 255]"));
+        }
+        let svg_in = px(250, 330);
+        let svg_out = px(190, 410);
+        let svg_ok =
+            svg_in == [204, 0, 204, 255] && svg_out == [255, 255, 255, 255];
+        if !svg_ok {
+            failed.push(format!(
+                "svg_path_px: inside={svg_in:?}, outside={svg_out:?}"
+            ));
+        }
+        let mut dark = 0usize;
+        for y in 280..450u32 {
+            for x in 360..600u32 {
+                let p = px(x, y);
+                if p[0] < 120 && p[1] < 140 && p[2] < 160 {
+                    dark += 1;
+                }
+            }
+        }
+        let txt_ok = dark > 30;
+        if !txt_ok {
+            failed.push(format!("text_glyph_pixels: only {dark} dark pixels"));
+        }
+        image_decode_ok = Some(img_ok);
+        svg_path_ok = Some(svg_ok);
+        text_ok = Some(txt_ok);
+    }
     if !failed.is_empty() {
         eprintln!("WGPU_PROBE_PIXEL_FAILURES {:?}", failed);
         std::process::exit(4);
@@ -453,9 +651,19 @@ fn main() {
     let recovered_ok = renderer.poll_status() == RendererStatus::Ready
         && recovered_stats.readback_bytes == (rw * rh * 4) as usize
         && renderer.recovery_count() == 1;
+    let integration_ok = [image_decode_ok, svg_path_ok, text_ok]
+        .iter()
+        .all(|v| v.unwrap_or(true));
     renderer.shutdown();
     let shutdown_ok = renderer.poll_status() == RendererStatus::ShuttingDown
         && renderer.render(&display_list, FrameInfo::default()).is_err();
+    let all_ok = resized_ok
+        && lost_blocked
+        && recovered_ok
+        && texture_preserved_ok
+        && shutdown_ok
+        && path_ok
+        && integration_ok;
 
     frame_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     cpu_us.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -466,7 +674,9 @@ fn main() {
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     if args.json {
         println!(
-            "{{\"ok\":true,\"adapter\":\"{}\",\"backend\":\"{}\",\"deviceType\":\"{}\",\"driver\":\"{}\",\"maxTextureDimension\":{},\"width\":{},\"height\":{},\"frames\":{},\"initMs\":{:.3},\"frameMedianUs\":{:.2},\"frameP95Us\":{:.2},\"cpuMedianUs\":{:.2},\"renderMedianUs\":{:.2},\"readbackMedianUs\":{:.2},\"checksum\":\"{:016x}\",\"ppm\":\"{}\",\"drawCalls\":{},\"primitives\":{},\"vertices\":{},\"texturesUsed\":{},\"pathCheckOk\":{},\"resizedOk\":{},\"lostBlocked\":{},\"recoveredOk\":{},\"texturePreservedOk\":{},\"shutdownOk\":{},\"totalMs\":{:.2},\"stats\":{}}}",
+            "{{\"ok\":{},\"scene\":\"{}\",\"adapter\":\"{}\",\"backend\":\"{}\",\"deviceType\":\"{}\",\"driver\":\"{}\",\"maxTextureDimension\":{},\"width\":{},\"height\":{},\"frames\":{},\"initMs\":{:.3},\"frameMedianUs\":{:.2},\"frameP95Us\":{:.2},\"cpuMedianUs\":{:.2},\"renderMedianUs\":{:.2},\"readbackMedianUs\":{:.2},\"checksum\":\"{:016x}\",\"ppm\":\"{}\",\"drawCalls\":{},\"primitives\":{},\"vertices\":{},\"texturesUsed\":{},\"fontsLoaded\":{},\"imageDecodeOk\":{},\"svgPathOk\":{},\"textOk\":{},\"pathCheckOk\":{},\"resizedOk\":{},\"lostBlocked\":{},\"recoveredOk\":{},\"texturePreservedOk\":{},\"shutdownOk\":{},\"totalMs\":{:.2},\"stats\":{}}}",
+            all_ok,
+            args.scene,
             info.adapter_name,
             info.backend,
             info.device_type,
@@ -487,6 +697,10 @@ fn main() {
             stats_summary.1,
             stats_summary.2,
             stats_summary.3,
+            fonts_loaded,
+            opt_bool(image_decode_ok),
+            opt_bool(svg_path_ok),
+            opt_bool(text_ok),
             path_ok,
             resized_ok,
             lost_blocked,
@@ -497,19 +711,21 @@ fn main() {
             stats_json
         );
     } else {
+        println!("scene: {}", args.scene);
         println!("adapter: {}", renderer.adapter_description());
         println!("backend: {} deviceType: {} maxTextureDimension={}", info.backend, info.device_type, info.capabilities.max_texture_dimension);
         println!("init: {:.3} ms; frames: {}", init_ms, args.frames);
         println!("frame: median {:.2} us p95 {:.2} us", median(&frame_us), p95(&frame_us));
         println!("cpu_prepare: median {:.2} us; render: median {:.2} us; readback: median {:.2} us", median(&cpu_us), median(&render_us), median(&readback_us));
-        println!("stats: drawCalls={} primitives={} vertices={} texturesUsed={}", stats_summary.0, stats_summary.1, stats_summary.2, stats_summary.3);
+        println!("stats: drawCalls={} primitives={} vertices={} texturesUsed={} fontsLoaded={}", stats_summary.0, stats_summary.1, stats_summary.2, stats_summary.3, fonts_loaded);
         println!("pixels: ok (solid/rounded-border-gradient/shadow/overlay/clip/rotate/texture) checksum={checksum:016x}");
+        println!("integration: imageDecode={} svgPath={} text={}", opt_bool(image_decode_ok), opt_bool(svg_path_ok), opt_bool(text_ok));
         println!("path_triangles: ok={path_ok}");
         println!("output: {}{}", args.out.display(), if present.presented { " (offscreen readback)" } else { "" });
         println!("resize: {resized_ok} -> {rw}x{rh}; device_loss_blocked: {lost_blocked}; recovered: {recovered_ok}; texture_preserved: {texture_preserved_ok}; shutdown: {shutdown_ok}");
         println!("total: {:.2} ms", total_ms);
     }
-    if !(resized_ok && lost_blocked && recovered_ok && texture_preserved_ok && shutdown_ok && path_ok) {
+    if !all_ok {
         eprintln!("WGSL_WGPU_PROBE_FAILED stage validation");
         std::process::exit(5);
     }

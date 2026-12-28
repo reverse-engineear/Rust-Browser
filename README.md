@@ -113,14 +113,16 @@ conformance evidence.
   (`renderer_bridge.dart`) with runtime selection (`flutter`/`wgpu`) and honest
   fallback.
 - Phase 2 offscreen graphics pipeline (partial): feature-gated `renderer_wgpu`
-  now renders SDF rounded rects/borders, gradients, shadows, opacity/blend
-  modes, clips, transforms, triangle/basic SVG paths and RGBA textures with
-  batching/caps/resize/device-loss recovery, verified by 9 unit + 3 integration
-  tests and a release probe on the lavapipe CPU adapter (checksum
-  `70815ca9ba1c1e4b`, frame median 8.26 ms, readback 7.36 ms). Separate
-  `text_engine`, `image_cache` and `path_tessellator` modules pass 6/21/9 tests
-  but are **not yet integrated** into renderer draw commands; text boxes still
-  paint background only, with no filters/masks/layers or platform surface.
+  renders SDF rounded rects/borders, gradients, shadows, opacity/blend modes,
+  clips, transforms, triangle/basic SVG shapes and full SVG `path` tessellation
+  (`path_tessellator`), RGBA textures with `image_cache` PNG/JPEG/WebP/GIF
+  decoding (`upload_encoded_image`), and native glyph-atlas text via
+  `text_engine` (`set_font_database`/`load_system_fonts`), with batching/caps/
+  resize/device-loss recovery. Verified by 12 renderer unit tests (including
+  native text/path/decoded-image pixel tests) + 3 integration tests and
+  `--scene integrated` release probe on the lavapipe CPU adapter. Remaining:
+  font family/bold/italic selection/subpixel/color glyphs, filters/masks/
+  layers and platform surface presentation.
 - Phase 3 Linux readback-to-`FlPixelBufferTexture` plugin passes 178 static
   checks (not live-tested on X11/Wayland, not zero-copy, not wired into
   `HomePage`); Phase 4 `LayoutCache` revision/dirty tracking has 5 passing
@@ -144,6 +146,7 @@ conformance evidence.
   sealed), hardware media surfaces, Windows/Android host builds and on-device
   accessibility audit remain external/unverified.
 - The wgpu path is offscreen CPU-adapter proof (offscreen readback dominates
-  frame time); text/image/path modules are not integrated and platform surface
-  integration is not live-tested. It is not production GPU rendering or a
-  Chromium/Gecko competitor yet.
+  frame time); native text/path/image integration is basic (single configured
+  font face, no bold/italic/subpixel/color glyphs, no filters/masks/layers) and
+  platform surface integration is not live-tested. It is not production GPU
+  rendering or a Chromium/Gecko competitor yet.
