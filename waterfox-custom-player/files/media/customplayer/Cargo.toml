@@ -1,0 +1,19 @@
+[package]
+name = "waterfox-custom-player"
+version = "0.1.0"
+edition = "2021"
+description = "Engine-side FFmpeg-backed media player service foundation for Waterfox custom media playback"
+license = "MPL-2.0"
+
+[lib]
+name = "waterfox_custom_player"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "waterfox-custom-player"
+path = "src/main.rs"
+
+[dependencies]
+
+[workspace]
