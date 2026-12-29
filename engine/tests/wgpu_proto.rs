@@ -467,6 +467,64 @@ fn wgpu_graphics_pipeline_features_and_resources() {
 }
 
 #[test]
+fn wgpu_extended_filters_masks_and_shape_clips_pixels() {
+    let probe = probe_info();
+    if probe.fallback_reason.is_some() {
+        eprintln!("SKIP extended wgpu filter/mask test: {}", probe.fallback_reason.unwrap());
+        return;
+    }
+    let mut r = WgpuRenderer::new().expect("constructor");
+    r.initialize(RendererConfig { width: 240, height: 200, ..Default::default() })
+        .expect("initialize");
+
+    let mut scene = Scene::empty(240.0);
+    scene.height = 200.0;
+    scene.background = "#ffffff".into();
+
+    let mut hue = block_box(1, 10.0, 10.0, 40.0, 40.0, "#ff0000");
+    hue.filter = Some("hue-rotate(120deg)".into());
+    scene.boxes.push(hue);
+
+    let mut mask = block_box(2, 60.0, 10.0, 80.0, 40.0, "#0000ff");
+    mask.mask_image =
+        Some("linear-gradient(to right, black 0%, transparent 50%, black 100%)".into());
+    scene.boxes.push(mask);
+
+    let mut poly = block_box(3, 10.0, 80.0, 100.0, 100.0, "#00ffff");
+    poly.clip_path = Some("polygon(50% 0%, 100% 100%, 0% 100%)".into());
+    scene.boxes.push(poly);
+
+    let mut ellipse = block_box(4, 130.0, 80.0, 100.0, 60.0, "#ff00ff");
+    ellipse.clip_path = Some("ellipse(50% 50% at 50% 50%)".into());
+    scene.boxes.push(ellipse);
+
+    let dl = DisplayList::from_scene(&scene);
+    dl.validate().unwrap();
+    r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).expect("render");
+    let rgba = r.last_rgba().unwrap();
+    let px = |x: usize, y: usize| {
+        let i = (y * 240 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    let hue_px = px(30, 30);
+    assert!(
+        hue_px[1] > hue_px[0] && hue_px[1] > hue_px[2] && hue_px[1] > 50,
+        "hue-rotate {hue_px:?}"
+    );
+    let left = px(64, 30);
+    assert!(left[2] > 230 && left[0] < 50, "mask left {left:?}");
+    let mid = px(100, 30);
+    assert!(mid[0] > 235 && mid[1] > 235 && mid[2] > 235, "mask mid {mid:?}");
+    let right = px(138, 30);
+    assert!(right[2] > 230 && right[0] < 50, "mask right {right:?}");
+    assert_eq!(px(60, 160), [0, 255, 255, 255], "polygon inside");
+    assert_eq!(px(20, 85), [255, 255, 255, 255], "polygon outside");
+    assert_eq!(px(180, 110), [255, 0, 255, 255], "ellipse inside");
+    assert_eq!(px(135, 85), [255, 255, 255, 255], "ellipse outside");
+    r.shutdown();
+}
+
+#[test]
 fn wgpu_invalid_display_list_and_caps_are_bounded() {
     let probe = probe_info();
     if probe.fallback_reason.is_some() {

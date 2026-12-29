@@ -989,7 +989,10 @@ class _BrowserHomeState extends State<BrowserHome>
     _dataFile = File(dataPath);
     _loadData();
     _sandbox = widget.sandboxController ??
-        SandboxUiController(requireIsolation: _secureRendererRequireIsolation);
+        SandboxUiController(
+          requireIsolation: _secureRendererRequireIsolation,
+          reuseRenderers: true,
+        );
     _sandbox.setRequireIsolation(_secureRendererRequireIsolation);
     _registerExtensions();
     final defaultHome = _resolvedHomePageUrl();

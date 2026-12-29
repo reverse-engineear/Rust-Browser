@@ -553,6 +553,58 @@ void main() {
       expect(controller.cacheSize, 0);
     });
 
+    test('reuseRenderers keeps same-origin worker alive and evicts on dispose',
+        () async {
+      final fake = _FakeSandboxRenderer();
+      final opened = _Opened();
+      final controller = SandboxUiController(
+        rendererPath: _fakeRendererPath,
+        supervisor: _fakeSupervisor(),
+        engineOpener: _openerFor(fake, opened),
+        reuseRenderers: true,
+        maxReusableRenderers: 2,
+      );
+      addTearDown(controller.dispose);
+
+      final first = await controller.renderHtml(
+        '<html><body><p>one</p></body></html>',
+        url: 'https://reuse.example/a',
+      );
+      expect(first.ok, isTrue);
+      expect(opened.urls, ['https://reuse.example/a']);
+      expect(controller.rendererPoolSize, 1);
+      expect(fake.disposeCalls, 0);
+
+      final second = await controller.renderHtml(
+        '<html><body><p>two</p></body></html>',
+        url: 'https://reuse.example/b',
+      );
+      expect(second.ok, isTrue);
+      expect(opened.urls, hasLength(1), reason: 'same origin reuses worker');
+      expect(fake.renderCalls, 2);
+      expect(controller.rendererPoolSize, 1);
+      expect(fake.disposeCalls, 0);
+
+      final other = await controller.renderHtml(
+        '<html><body><p>other</p></body></html>',
+        url: 'https://other.example/c',
+      );
+      expect(other.ok, isTrue);
+      expect(opened.urls, hasLength(2));
+      expect(controller.rendererPoolSize, 2);
+
+      final thirdOrigin = await controller.renderHtml(
+        '<html><body><p>third</p></body></html>',
+        url: 'https://third.example/d',
+      );
+      expect(thirdOrigin.ok, isTrue);
+      expect(controller.rendererPoolSize, 2, reason: 'LRU pool is bounded');
+      expect(fake.disposeCalls, greaterThanOrEqualTo(1));
+
+      await controller.dispose();
+      expect(controller.rendererPoolSize, 0);
+    });
+
     test('cancel aborts in-flight render and disposes worker', () async {
       final fake = _FakeSandboxRenderer();
       final renderStarted = Completer<void>();

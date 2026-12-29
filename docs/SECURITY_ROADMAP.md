@@ -63,14 +63,17 @@ multi-process renderer.
    media/object-src, base-uri, form-action, frame-ancestors) and exposes
    report-uri/report-to, but report transmission and full worker/eval coverage
    remain incomplete; HSTS is persisted atomically with expiry/subdomains;
-   HSTS preload/HPKP obsolete; no DoH/DoT; CT SCT-list structure parser exists
-   but signature/inclusion verification is absent; custom TLS lacks full X.509
-   edge cases/OCSP/CRL/CT.
+   HSTS preload/HPKP obsolete; pure-Dart DoH/DoT clients and DNS wire/cache
+   exist but are not wired into every default HTTP connection path; OCSP
+   request/response and CT SCT/Merkle verification modules exist but are not
+   yet mandatory TLS acceptance gates; CRL is absent and custom TLS lacks full
+   X.509 edge cases (DSA, P-521, Ed448).
 5. No JIT hardening (Boa interpreter today; if JIT added must use W^X, separate
    process sandbox, no RWX); no native code fuzz/ASAN/TSAN/coverage; fuzz corpus
    limited; no third-party audit/pen test.
-6. `docs/security_audit.md` is stale (mentions removed interpreter and old CSP
-   gaps); update or mark superseded.
+6. `docs/security_audit.md` refreshed to match the Boa-only runtime, expanded
+   CSP, persistent HSTS, DoH/DoT/OCSP/CT modules and sandbox state; keep it
+   updated with future changes.
 7. Password manager stores credentials unencrypted in `browser_data.json`
    (explicit caveat) — needs platform keystore-backed encryption.
 8. Extension host lacks sandbox/privilege isolation; extension permissions UI

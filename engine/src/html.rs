@@ -784,11 +784,13 @@ impl Document {
                     if tag == "template" {
                         continue;
                     }
+                    // Slot names are case-sensitive and are matched exactly
+                    // against the element's `slot` attribute value.
                     let assigned = attrs
                         .iter()
                         .find(|(k, _)| k.eq_ignore_ascii_case("slot"))
-                        .map(|(_, v)| v.trim().to_ascii_lowercase())
-                        .unwrap_or_default();
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("");
                     if assigned == slot_name {
                         out.push(c);
                     }
@@ -798,11 +800,78 @@ impl Document {
         out
     }
 
+    /// Flattened assigned nodes of a `<slot>` (the semantics of
+    /// `assignedNodes({ flatten: true })`): nested `<slot>` slottables are
+    /// replaced by their own assigned nodes, or by their fallback children when
+    /// nothing is assigned to them. Active-slot tracking guards against cyclic
+    /// re-projection graphs.
+    pub fn slot_flattened_nodes(&self, slot_id: usize) -> Vec<usize> {
+        self.flatten_slot_nodes(slot_id, true)
+    }
+
+    /// Flattened assigned nodes of a `<slot>` ignoring fallback content. Used
+    /// by `::slotted()` matching so re-projected light DOM nodes are matched
+    /// while slot fallback nodes are not.
+    pub fn slot_flattened_assigned_nodes(&self, slot_id: usize) -> Vec<usize> {
+        self.flatten_slot_nodes(slot_id, false)
+    }
+
+    fn flatten_slot_nodes(&self, slot_id: usize, use_fallback: bool) -> Vec<usize> {
+        if self.tag(slot_id) != Some("slot") {
+            return Vec::new();
+        }
+        fn walk(
+            doc: &Document,
+            ids: &[usize],
+            out: &mut Vec<usize>,
+            active: &mut HashSet<usize>,
+            depth: usize,
+            use_fallback: bool,
+        ) {
+            if depth > 64 {
+                return;
+            }
+            for &id in ids {
+                if doc.tag(id) == Some("slot") {
+                    if !active.insert(id) {
+                        continue;
+                    }
+                    let assigned = doc.slot_assigned_nodes(id);
+                    if !assigned.is_empty() {
+                        walk(doc, &assigned, out, active, depth + 1, use_fallback);
+                    } else if use_fallback {
+                        let fallback = doc
+                            .nodes
+                            .get(id)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        walk(doc, &fallback, out, active, depth + 1, use_fallback);
+                    }
+                    active.remove(&id);
+                } else {
+                    out.push(id);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut active = HashSet::new();
+        active.insert(slot_id);
+        let assigned = self.slot_assigned_nodes(slot_id);
+        if !assigned.is_empty() {
+            walk(self, &assigned, &mut out, &mut active, 0, use_fallback);
+        } else if use_fallback {
+            let fallback = self
+                .nodes
+                .get(slot_id)
+                .map(|n| n.children.clone())
+                .unwrap_or_default();
+            walk(self, &fallback, &mut out, &mut active, 0, use_fallback);
+        }
+        out
+    }
+
     fn slot_name(&self, slot_id: usize) -> String {
-        self.attr(slot_id, "name")
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
+        self.attr(slot_id, "name").unwrap_or("").to_string()
     }
 
     fn first_matching_slot_in_shadow_tree(&self, root_id: usize, slot_name: &str) -> Option<usize> {
@@ -1972,6 +2041,83 @@ mod tests {
         let mut light_doc = Document::parse("<body><slot id=\"s\"><i>LightFallback</i></slot></body>");
         let light_slot = light_doc.query_selector(light_doc.root, "#s").unwrap();
         assert!(light_doc.slot_assigned_nodes(light_slot).is_empty());
+    }
+
+    #[test]
+    fn shadow_slot_reprojection_flattens_nested_slots_and_fallback() {
+        let doc = Document::parse(
+            "<body><x-outer id=\"outer\">\
+             <template shadowrootmode=\"open\">\
+               <x-inner id=\"inner\">\
+                 <template shadowrootmode=\"open\">\
+                   <slot name=\"inner\"><b>InnerFallback</b></slot>\
+                 </template>\
+                 <slot name=\"outer\" slot=\"inner\"><i>OuterFallback</i></slot>\
+               </x-inner>\
+             </template>\
+             <span slot=\"outer\">Projected</span>\
+             </x-outer></body>",
+        );
+        let outer = doc.query_selector(doc.root, "#outer").unwrap();
+        let outer_root = doc.shadow_root_id(outer).unwrap();
+        let inner = doc.query_selector(outer_root, "#inner").unwrap();
+        let inner_root = doc.shadow_root_id(inner).unwrap();
+        let inner_slot = doc.query_selector(inner_root, "slot").unwrap();
+        let outer_slot = doc.query_selector(outer_root, "slot").unwrap();
+        let projected = doc.query_selector(outer, "span").unwrap();
+        assert_eq!(doc.slot_assigned_nodes(outer_slot), vec![projected]);
+        assert_eq!(doc.slot_assigned_nodes(inner_slot), vec![outer_slot]);
+        assert_eq!(doc.slot_flattened_nodes(inner_slot), vec![projected]);
+        assert_eq!(doc.slot_flattened_assigned_nodes(inner_slot), vec![projected]);
+        // Removing the light DOM assignment exposes the nested fallbacks.
+        let mut empty = Document::parse(
+            "<body><x-outer id=\"outer\">\
+             <template shadowrootmode=\"open\">\
+               <x-inner><template shadowrootmode=\"open\"><slot><b>InnerFb</b></slot></template>\
+                 <slot><i>OuterFb</i></slot></x-inner>\
+             </template></x-outer></body>",
+        );
+        let outer = empty.query_selector(empty.root, "#outer").unwrap();
+        let outer_root = empty.shadow_root_id(outer).unwrap();
+        let inner = empty.query_selector(outer_root, "x-inner").unwrap();
+        let inner_root = empty.shadow_root_id(inner).unwrap();
+        let inner_slot = empty.query_selector(inner_root, "slot").unwrap();
+        let flat = empty.slot_flattened_nodes(inner_slot);
+        let flat_tags: Vec<&str> = flat
+            .iter()
+            .filter_map(|&id| empty.tag(id))
+            .collect();
+        assert_eq!(flat_tags, vec!["i"]);
+        assert!(empty.slot_flattened_assigned_nodes(inner_slot).is_empty());
+    }
+
+    #[test]
+    fn shadow_slot_names_are_case_sensitive() {
+        let doc = Document::parse(
+            "<body><div id=\"host\">\
+             <template shadowrootmode=\"open\">\
+               <slot name=\"Title\"></slot><slot></slot>\
+             </template>\
+             <span slot=\"Title\">Exact</span>\
+             <em slot=\"title\">WrongCase</em>\
+             <b slot=\"Title \">TrailingSpace</b>\
+             <i>Default</i>\
+             </div></body>",
+        );
+        let host = doc.query_selector(doc.root, "#host").unwrap();
+        let root = doc.shadow_root_id(host).unwrap();
+        let slots = doc.query_selector_all(root, "slot");
+        let exact = doc.query_selector(host, "span").unwrap();
+        let wrong = doc.query_selector(host, "em").unwrap();
+        let trailing = doc.query_selector(host, "b").unwrap();
+        let default = doc.query_selector(host, "i").unwrap();
+        assert_eq!(doc.slot_assigned_nodes(slots[0]), vec![exact]);
+        let default_assigned = doc.slot_assigned_nodes(slots[1]);
+        // Unmatched named slottables are not assigned to the default slot.
+        assert!(!default_assigned.contains(&wrong));
+        assert!(!default_assigned.contains(&trailing));
+        assert!(default_assigned.contains(&default));
+        assert!(!default_assigned.contains(&exact));
     }
 
     #[test]

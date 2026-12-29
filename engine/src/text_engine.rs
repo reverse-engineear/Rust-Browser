@@ -1,8 +1,11 @@
 //! Rust text shaping, bidi, rasterization and glyph-atlas pipeline (Phase 2).
 //!
 //! Uses `rustybuzz` (HarfBuzz shaping), `unicode-bidi` (UAX#9) and `fontdue`
-//! (font parsing + glyph coverage rasterization). No GPU upload code lives here;
-//! the renderer consumes [`GlyphAtlas`] dirty rectangles and alpha bytes.
+//! (font parsing + glyph coverage rasterization). Shaping performs per-glyph
+//! fallback across configured faces; [`GlyphAtlas`] stores monochrome coverage
+//! and, when present, CBDT/CBLC color bitmap glyphs (PNG strikes such as Noto
+//! Color Emoji) in a separate RGBA atlas. No GPU upload code lives here; the
+//! renderer consumes atlas versions/bytes and [`GlyphAtlas`] rectangles.
 
 #![cfg(feature = "wgpu")]
 
@@ -191,6 +194,72 @@ impl<'a> FontQuery<'a> {
     }
 }
 
+fn be_u16(data: &[u8], off: usize) -> Option<u16> {
+    let b = data.get(off..off + 2)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn be_i8(data: &[u8], off: usize) -> Option<i8> {
+    data.get(off).map(|b| *b as i8)
+}
+
+fn be_u32(data: &[u8], off: usize) -> Option<u32> {
+    let b = data.get(off..off + 4)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn sfnt_table_range(bytes: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    let num_tables = be_u16(bytes, 4)? as usize;
+    for i in 0..num_tables.min(4096) {
+        let rec = 12 + i * 16;
+        let entry = bytes.get(rec..rec + 16)?;
+        if &entry[0..4] == tag {
+            let off = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let len = u32::from_be_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            if off.checked_add(len).map_or(false, |end| end <= bytes.len()) {
+                return Some((off, len));
+            }
+        }
+    }
+    None
+}
+
+fn resize_rgba_bilinear(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let (sw, sh) = src.dimensions();
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 {
+        return out;
+    }
+    let sx_scale = sw as f32 / dst_w as f32;
+    let sy_scale = sh as f32 / dst_h as f32;
+    for y in 0..dst_h {
+        let fy = ((y as f32 + 0.5) * sy_scale - 0.5).max(0.0);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..dst_w {
+            let fx = ((x as f32 + 0.5) * sx_scale - 0.5).max(0.0);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let p00 = src.get_pixel(x0.min(sw - 1), y0.min(sh - 1)).0;
+            let p10 = src.get_pixel(x1, y0.min(sh - 1)).0;
+            let p01 = src.get_pixel(x0.min(sw - 1), y1).0;
+            let p11 = src.get_pixel(x1, y1).0;
+            let dst = ((y as usize) * (dst_w as usize) + x as usize) * 4;
+            for c in 0..4 {
+                let a = p00[c] as f32 * (1.0 - wx) + p10[c] as f32 * wx;
+                let b = p01[c] as f32 * (1.0 - wx) + p11[c] as f32 * wx;
+                out[dst + c] = (a * (1.0 - wy) + b * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct FontFace {
     pub family: String,
@@ -318,6 +387,145 @@ impl FontFace {
         )
     }
 
+    /// Extract and scale a CBDT/CBLC color bitmap glyph (PNG strikes such as
+    /// Noto Color Emoji). Returns straight-alpha RGBA and glyph metrics.
+    pub fn rasterize_color(&self, glyph_id: u16, px: f32) -> Option<(GlyphMetrics, Vec<u8>)> {
+        if !px.is_finite() || px <= 0.0 || glyph_id == 0 {
+            return None;
+        }
+        let (cblc_off, cblc_len) = sfnt_table_range(&self.bytes, b"CBLC")?;
+        let (cbdt_off, cbdt_len) = sfnt_table_range(&self.bytes, b"CBDT")?;
+        let cblc = self.bytes.get(cblc_off..cblc_off + cblc_len)?;
+        let cbdt = self.bytes.get(cbdt_off..cbdt_off + cbdt_len)?;
+        let num_sizes = be_u32(cblc, 4)? as usize;
+        let mut best: Option<(f32, usize)> = None;
+        for i in 0..num_sizes.min(64) {
+            let rec = 8 + i * 48;
+            if rec + 48 > cblc.len() {
+                break;
+            }
+            let start = be_u16(cblc, rec + 40)?;
+            let end = be_u16(cblc, rec + 42)?;
+            if glyph_id < start || glyph_id > end {
+                continue;
+            }
+            let ppem_x = *cblc.get(rec + 44)? as f32;
+            let diff = (ppem_x - px).abs();
+            if best.map_or(true, |(d, _)| diff < d) {
+                best = Some((diff, i));
+            }
+        }
+        let strike_idx = best?.1;
+        let rec = 8 + strike_idx * 48;
+        let array_off = be_u32(cblc, rec)? as usize;
+        let nsub = be_u32(cblc, rec + 8)? as usize;
+        let ppem_x = (*cblc.get(rec + 44)? as f32).max(1.0);
+        for k in 0..nsub.min(4096) {
+            let eoff = array_off + k * 8;
+            let first = be_u16(cblc, eoff)?;
+            let last = be_u16(cblc, eoff + 2)?;
+            if glyph_id < first || glyph_id > last {
+                continue;
+            }
+            let add = be_u32(cblc, eoff + 4)? as usize;
+            let suboff = array_off.checked_add(add)?;
+            let index_format = be_u16(cblc, suboff)?;
+            let image_format = be_u16(cblc, suboff + 2)?;
+            let image_data_offset = be_u32(cblc, suboff + 4)? as usize;
+            let (data_start, data_end) = match index_format {
+                1 => {
+                    let off_pos = suboff + 8 + (glyph_id - first) as usize * 4;
+                    let start = be_u32(cblc, off_pos)? as usize;
+                    let end = be_u32(cblc, off_pos + 4)? as usize;
+                    (
+                        image_data_offset.checked_add(start)?,
+                        image_data_offset.checked_add(end)?,
+                    )
+                }
+                2 => {
+                    let image_size = be_u32(cblc, suboff + 8)? as usize;
+                    let start = image_data_offset
+                        .checked_add((glyph_id - first) as usize * image_size)?;
+                    (start, start.checked_add(image_size)?)
+                }
+                3 => {
+                    let off_pos = suboff + 8 + (glyph_id - first) as usize * 2;
+                    let start = be_u16(cblc, off_pos)? as usize;
+                    let end = be_u16(cblc, off_pos + 2)? as usize;
+                    (
+                        image_data_offset.checked_add(start)?,
+                        image_data_offset.checked_add(end)?,
+                    )
+                }
+                4 => {
+                    let num_glyphs = be_u32(cblc, suboff + 8)? as usize;
+                    let mut found = None;
+                    for gi in 0..num_glyphs.min(65535) {
+                        let pair = suboff + 12 + gi * 4;
+                        let code = be_u16(cblc, pair)?;
+                        if code == glyph_id {
+                            let start = be_u16(cblc, pair + 2)? as usize;
+                            found = Some(image_data_offset.checked_add(start)?);
+                            break;
+                        }
+                    }
+                    let start = found?;
+                    let end = start.checked_add(0)?;
+                    (start, end.max(start))
+                }
+                _ => continue,
+            };
+            if data_end <= data_start {
+                continue;
+            }
+            let raw = cbdt.get(data_start..data_end)?;
+            let png_sig = b"\x89PNG\r\n\x1a\n";
+            let png = match raw.windows(8).position(|w| w == png_sig) {
+                Some(pos) => raw.get(pos..)?,
+                None => continue,
+            };
+            let decoded = image::load_from_memory(png).ok()?.to_rgba8();
+            let (bw, bh) = decoded.dimensions();
+            if bw == 0 || bh == 0 {
+                continue;
+            }
+            let scale = px / ppem_x;
+            let tw = ((bw as f32 * scale).round().max(1.0) as u32).min(MAX_GLYPH_DIMENSION);
+            let th = ((bh as f32 * scale).round().max(1.0) as u32).min(MAX_GLYPH_DIMENSION);
+            let rgba = if tw == bw && th == bh {
+                decoded.into_raw()
+            } else {
+                resize_rgba_bilinear(&decoded, tw, th)
+            };
+            let base = self.font.rasterize_indexed(glyph_id, px).0;
+            let (bearing_x, bearing_y) = if image_format == 17 {
+                (
+                    be_i8(raw, 2).unwrap_or(0) as f32,
+                    be_i8(raw, 3).unwrap_or(0) as f32,
+                )
+            } else {
+                (
+                    be_i8(raw, 2).unwrap_or(0) as f32,
+                    be_i8(raw, 3).unwrap_or(0) as f32,
+                )
+            };
+            let metrics = GlyphMetrics {
+                xmin: (bearing_x * scale).round() as i32,
+                ymin: (bearing_y * scale).round() as i32 - th as i32,
+                width: tw,
+                height: th,
+                advance_width: if base.advance_width > 0.0 {
+                    base.advance_width
+                } else {
+                    (raw.get(4).copied().unwrap_or(tw as u8) as f32) * scale
+                },
+                advance_height: base.advance_height,
+            };
+            return Some((metrics, rgba));
+        }
+        None
+    }
+
     pub fn fontdue(&self) -> &Font {
         &self.font
     }
@@ -430,6 +638,57 @@ impl FontDatabase {
     /// Convenience wrapper around [`Self::select_face`] for scene text styles.
     pub fn select_face_for_text(&self, family: &str, bold: bool, italic: bool) -> Option<usize> {
         self.select_face(&FontQuery::from_bold_italic(family, bold, italic))
+    }
+
+    /// Ordered per-glyph fallback chain starting at `primary`: primary first,
+    /// then sibling faces of the same family, then all other configured faces
+    /// ordered by style/weight proximity to the primary face.
+    pub fn fallback_chain(&self, primary: usize) -> Vec<usize> {
+        if self.faces.is_empty() {
+            return Vec::new();
+        }
+        let primary = primary.min(self.faces.len() - 1);
+        let p = &self.faces[primary];
+        let p_family = normalize_family_name(&p.family);
+        let p_style = p.style;
+        let p_weight = p.weight as i32;
+        let mut rest: Vec<(usize, u32, u32, usize)> = Vec::new();
+        for (idx, face) in self.faces.iter().enumerate() {
+            if idx == primary {
+                continue;
+            }
+            let same_family = normalize_family_name(&face.family) == p_family;
+            let family_rank = if same_family { 0usize } else { 1usize };
+            let style_rank = match (p_style, face.style) {
+                (a, b) if a == b => 0u32,
+                (FontStyle::Normal, FontStyle::Italic)
+                | (FontStyle::Italic, FontStyle::Normal)
+                | (FontStyle::Oblique, FontStyle::Normal)
+                | (FontStyle::Normal, FontStyle::Oblique) => 1u32,
+                _ => 2u32,
+            };
+            let weight_diff = (face.weight as i32 - p_weight).unsigned_abs();
+            rest.push((family_rank, style_rank, weight_diff, idx));
+        }
+        rest.sort_by_key(|&(family_rank, style_rank, weight_diff, idx)| {
+            (family_rank, style_rank, weight_diff, idx)
+        });
+        let mut chain = Vec::with_capacity(self.faces.len());
+        chain.push(primary);
+        chain.extend(rest.into_iter().map(|(_, _, _, idx)| idx));
+        chain
+    }
+
+    /// Pick the first face in the fallback chain that has a glyph for `ch`.
+    /// Returns the primary face if no configured face covers the character.
+    pub fn select_face_for_char(&self, primary: usize, ch: char) -> Option<usize> {
+        let chain = self.fallback_chain(primary);
+        for idx in chain {
+            if self.faces.get(idx).map_or(false, |f| f.has_glyph(ch)) {
+                return Some(idx);
+            }
+        }
+        self.faces.get(primary.min(self.faces.len().saturating_sub(1))).map(|_| primary.min(self.faces.len() - 1))
     }
 
     pub fn len(&self) -> usize {
@@ -612,6 +871,14 @@ pub struct GlyphAtlas {
     version: u64,
     evictions: u64,
     inserts: u64,
+    color_data: Vec<u8>,
+    color_entries: HashMap<GlyphKey, AtlasGlyph>,
+    color_next_x: u32,
+    color_next_y: u32,
+    color_row_height: u32,
+    color_version: u64,
+    color_evictions: u64,
+    color_inserts: u64,
 }
 
 impl GlyphAtlas {
@@ -631,6 +898,14 @@ impl GlyphAtlas {
             version: 0,
             evictions: 0,
             inserts: 0,
+            color_data: vec![0u8; (dimension as usize) * (dimension as usize) * 4],
+            color_entries: HashMap::new(),
+            color_next_x: 0,
+            color_next_y: 0,
+            color_row_height: 0,
+            color_version: 0,
+            color_evictions: 0,
+            color_inserts: 0,
         })
     }
 
@@ -646,20 +921,41 @@ impl GlyphAtlas {
         self.version
     }
 
+    /// Straight-alpha RGBA color bitmap atlas (CBDT/CBLC/emoji glyphs).
+    pub fn color_atlas_data(&self) -> &[u8] {
+        &self.color_data
+    }
+
+    pub fn color_version(&self) -> u64 {
+        self.color_version
+    }
+
+    pub fn has_color_glyphs(&self) -> bool {
+        !self.color_entries.is_empty()
+    }
+
+    pub fn is_color_glyph(&self, key: &GlyphKey) -> bool {
+        self.color_entries.contains_key(key)
+    }
+
+    pub fn peek_color(&self, key: &GlyphKey) -> Option<AtlasGlyph> {
+        self.color_entries.get(key).cloned()
+    }
+
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.color_entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.color_entries.is_empty()
     }
 
     pub fn evictions(&self) -> u64 {
-        self.evictions
+        self.evictions + self.color_evictions
     }
 
     pub fn inserts(&self) -> u64 {
-        self.inserts
+        self.inserts + self.color_inserts
     }
 
     pub fn get(&mut self, key: &GlyphKey) -> Option<AtlasGlyph> {
@@ -801,6 +1097,85 @@ impl GlyphAtlas {
         Ok(entry)
     }
 
+    fn clear_color_for_eviction(&mut self) {
+        self.color_evictions = self
+            .color_evictions
+            .saturating_add(self.color_entries.len() as u64);
+        self.color_entries.clear();
+        self.color_data.fill(0);
+        self.color_next_x = 0;
+        self.color_next_y = 0;
+        self.color_row_height = 0;
+        self.color_version = self.color_version.saturating_add(1);
+    }
+
+    fn insert_color(
+        &mut self,
+        key: GlyphKey,
+        metrics: GlyphMetrics,
+        rgba: &[u8],
+    ) -> Result<AtlasGlyph, TextError> {
+        let w = metrics.width;
+        let h = metrics.height;
+        if w == 0 || h == 0 {
+            let entry = AtlasGlyph {
+                key,
+                rect: GlyphRect::default(),
+                metrics,
+                generation: self.color_version,
+            };
+            self.color_entries.insert(key, entry.clone());
+            return Ok(entry);
+        }
+        if w > self.dimension
+            || h > self.dimension
+            || w > MAX_GLYPH_DIMENSION
+            || h > MAX_GLYPH_DIMENSION
+        {
+            return Err(TextError::GlyphTooLarge(w, h));
+        }
+        if rgba.len() != (w as usize) * (h as usize) * 4 {
+            return Err(TextError::InvalidFont("color glyph size mismatch".into()));
+        }
+        if self.color_next_x + w > self.dimension {
+            self.color_next_x = 0;
+            self.color_next_y = self
+                .color_next_y
+                .saturating_add(self.color_row_height.saturating_add(1));
+            self.color_row_height = 0;
+        }
+        if self.color_next_y + h > self.dimension {
+            self.clear_color_for_eviction();
+        }
+        let x = self.color_next_x;
+        let y = self.color_next_y;
+        let rect = GlyphRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
+        let dim = self.dimension as usize;
+        for row in 0..h as usize {
+            let dst = ((y as usize + row) * dim + x as usize) * 4;
+            let src = row * (w as usize) * 4;
+            self.color_data[dst..dst + (w as usize) * 4]
+                .copy_from_slice(&rgba[src..src + (w as usize) * 4]);
+        }
+        self.color_next_x += w;
+        self.color_row_height = self.color_row_height.max(h);
+        self.color_version = self.color_version.saturating_add(1);
+        self.color_inserts = self.color_inserts.saturating_add(1);
+        let entry = AtlasGlyph {
+            key,
+            rect,
+            metrics,
+            generation: self.color_version,
+        };
+        self.color_entries.insert(key, entry.clone());
+        Ok(entry)
+    }
+
     pub fn insert_glyph_metrics(
         &mut self,
         key: GlyphKey,
@@ -826,10 +1201,27 @@ impl GlyphAtlas {
             .face(glyph.font_index)
             .ok_or_else(|| TextError::InvalidStyle(format!("font index {}", glyph.font_index)))?;
         let key = GlyphKey::new(glyph.font_index, glyph.glyph_id, px);
+        if let Some(entry) = self.color_entries.get(&key).cloned() {
+            return Ok(RasterizedGlyph {
+                key,
+                metrics: entry.metrics,
+                rect: entry.rect,
+                atlas_generation: entry.generation,
+            });
+        }
         if let Some(entry) = self.get(&key) {
             return Ok(RasterizedGlyph {
                 key,
                 metrics: entry.metrics,
+                rect: entry.rect,
+                atlas_generation: entry.generation,
+            });
+        }
+        if let Some((metrics, rgba)) = face.rasterize_color(glyph.glyph_id, px) {
+            let entry = self.insert_color(key, metrics.clone(), &rgba)?;
+            return Ok(RasterizedGlyph {
+                key,
+                metrics,
                 rect: entry.rect,
                 atlas_generation: entry.generation,
             });
@@ -887,6 +1279,15 @@ impl TextEngine {
             if let Some(para) = bidi.paragraphs.first() {
                 rtl = para.level.is_rtl();
                 let (_levels, runs) = bidi.visual_runs(para, para.range.clone());
+                let fallback_chain = self.db.fallback_chain(style.font_index);
+                let choose_face = |ch: char| -> usize {
+                    for &idx in &fallback_chain {
+                        if self.db.face(idx).map_or(false, |f| f.has_glyph(ch)) {
+                            return idx;
+                        }
+                    }
+                    style.font_index
+                };
                 for run in runs {
                     if run.start >= run.end || run.end > text.len() {
                         continue;
@@ -894,49 +1295,93 @@ impl TextEngine {
                     let slice = &text[run.start..run.end];
                     let run_level = bidi.levels.get(run.start).copied().unwrap_or(para.level);
                     let run_rtl = run_level.is_rtl();
-                    let Some(mut hb_face) = rustybuzz::Face::from_slice(face.bytes(), face.index)
-                    else {
-                        continue;
-                    };
-                    let mut buffer = rustybuzz::UnicodeBuffer::new();
-                    buffer.push_str(slice);
-                    buffer.guess_segment_properties();
-                    buffer.set_direction(if run_rtl {
-                        rustybuzz::Direction::RightToLeft
-                    } else {
-                        rustybuzz::Direction::LeftToRight
-                    });
-                    let output = rustybuzz::shape(&mut hb_face, &[], buffer);
-                    let infos = output.glyph_infos();
-                    let positions = output.glyph_positions();
-                    let scale = style.font_size / face.units_per_em;
-                    for (info, pos) in infos.iter().zip(positions.iter()) {
-                        let advance = pos.x_advance as f32 * scale + style.letter_spacing;
-                        let cluster_char = slice
-                            .get(info.cluster as usize..)
-                            .and_then(|s| s.chars().next());
-                        if cluster_char == Some(' ') {
-                            // word_spacing is applied after advance; handled below.
+                    // Split logical run into segments by per-glyph fallback face.
+                    let mut segments: Vec<(usize, usize, usize)> = Vec::new();
+                    let mut prev_face = style.font_index;
+                    let mut after_zwj = false;
+                    for (bi, ch) in slice.char_indices() {
+                        let be = bi + ch.len_utf8();
+                        let cp = ch as u32;
+                        let joins_prev = after_zwj
+                            || ch == '\u{200D}'
+                            || ch == '\u{FE0F}'
+                            || ch == '\u{FE0E}'
+                            || ch == '\u{20E3}'
+                            || (0x1F3FB..=0x1F3FF).contains(&cp)
+                            || (0x0300..=0x036F).contains(&cp);
+                        let chosen = if joins_prev && !segments.is_empty() {
+                            prev_face
+                        } else {
+                            choose_face(ch)
+                        };
+                        if let Some(last) = segments.last_mut() {
+                            if last.0 == chosen && last.2 == bi {
+                                last.2 = be;
+                            } else {
+                                segments.push((chosen, bi, be));
+                            }
+                        } else {
+                            segments.push((chosen, bi, be));
                         }
-                        let y_adv_scale = pos.y_advance as f32 * scale;
-                        glyphs.push(ShapedGlyph {
-                            glyph_id: u16::try_from(info.glyph_id).unwrap_or(0),
-                            font_index: style.font_index,
-                            cluster: info.cluster.saturating_add(run.start as u32),
-                            x: pen_x + pos.x_offset as f32 * scale,
-                            y: fm.ascent,
-                            x_offset: pos.x_offset as f32 * scale,
-                            y_offset: pos.y_offset as f32 * scale,
-                            x_advance: advance,
-                            y_advance: y_adv_scale,
-                            is_rtl: run_rtl,
+                        prev_face = chosen;
+                        after_zwj = ch == '\u{200D}';
+                    }
+                    if run_rtl {
+                        segments.reverse();
+                    }
+                    for (face_idx, seg_start, seg_end) in segments {
+                        if seg_end <= seg_start || seg_end > slice.len() {
+                            continue;
+                        }
+                        let seg_slice = &slice[seg_start..seg_end];
+                        let Some(face) = self.db.face(face_idx) else {
+                            continue;
+                        };
+                        let Some(mut hb_face) = rustybuzz::Face::from_slice(face.bytes(), face.index)
+                        else {
+                            continue;
+                        };
+                        let mut buffer = rustybuzz::UnicodeBuffer::new();
+                        buffer.push_str(seg_slice);
+                        buffer.guess_segment_properties();
+                        buffer.set_direction(if run_rtl {
+                            rustybuzz::Direction::RightToLeft
+                        } else {
+                            rustybuzz::Direction::LeftToRight
                         });
-                        pen_x += advance;
-                        if cluster_char == Some(' ') && style.word_spacing != 0.0 {
-                            pen_x += style.word_spacing;
-                        }
-                        if glyphs.len() > MAX_GLYPHS {
-                            return Err(TextError::TextTooLarge(glyphs.len()));
+                        let output = rustybuzz::shape(&mut hb_face, &[], buffer);
+                        let infos = output.glyph_infos();
+                        let positions = output.glyph_positions();
+                        let scale = style.font_size / face.units_per_em;
+                        for (info, pos) in infos.iter().zip(positions.iter()) {
+                            let advance = pos.x_advance as f32 * scale + style.letter_spacing;
+                            let local_byte = seg_start + info.cluster as usize;
+                            let cluster_char = slice
+                                .get(local_byte..)
+                                .and_then(|s| s.chars().next());
+                            if cluster_char == Some(' ') {
+                                // word_spacing is applied after advance; handled below.
+                            }
+                            let y_adv_scale = pos.y_advance as f32 * scale;
+                            glyphs.push(ShapedGlyph {
+                                glyph_id: u16::try_from(info.glyph_id).unwrap_or(0),
+                                font_index: face_idx,
+                                cluster: local_byte.saturating_add(run.start) as u32,
+                                x: pen_x + pos.x_offset as f32 * scale,
+                                y: fm.ascent,
+                                x_offset: pos.x_offset as f32 * scale,
+                                y_offset: pos.y_offset as f32 * scale,
+                                x_advance: advance,
+                                y_advance: y_adv_scale,
+                                is_rtl: run_rtl,
+                            });
+                            pen_x += advance;
+                            if cluster_char == Some(' ') && style.word_spacing != 0.0 {
+                                pen_x += style.word_spacing;
+                            }
+                            if glyphs.len() > MAX_GLYPHS {
+                                return Err(TextError::TextTooLarge(glyphs.len()));
+                            }
                         }
                     }
                 }
@@ -1393,6 +1838,94 @@ mod tests {
             let shaped = engine.shape("Rg", &style, None).unwrap();
             assert!(shaped.glyph_count > 0);
             assert!(shaped.glyphs().all(|g| g.font_index == idx));
+        }
+    }
+
+    fn color_emoji_font_bytes() -> Option<Vec<u8>> {
+        let candidates = [
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/truetype/noto/Noto-COLRv1.ttf",
+        ];
+        candidates
+            .iter()
+            .find_map(|p| std::fs::read(p).ok())
+            .filter(|b| !b.is_empty())
+    }
+
+    #[test]
+    fn per_glyph_fallback_chain_and_color_emoji_atlas() {
+        let Some(latin_bytes) = test_font_bytes() else {
+            eprintln!("skip: no system font");
+            return;
+        };
+        let emoji_bytes = color_emoji_font_bytes();
+        let mut db = FontDatabase::new();
+        let latin = db
+            .add_font_bytes_with_style(latin_bytes, "Latin Fallback", 0, 400, FontStyle::Normal)
+            .unwrap();
+        if let Some(bytes) = emoji_bytes {
+            let bold_latin = db
+                .add_font_bytes_with_style(
+                    test_font_bytes().unwrap(),
+                    "Latin Fallback",
+                    0,
+                    700,
+                    FontStyle::Normal,
+                )
+                .unwrap();
+            let emoji = db
+                .add_font_bytes_with_style(bytes, "Color Emoji", 0, 400, FontStyle::Normal)
+                .unwrap();
+            // Emoji face lacks ASCII; fallback chain selects sibling/other faces.
+            assert_eq!(db.select_face_for_char(emoji, 'A'), Some(latin));
+            let chain = db.fallback_chain(emoji);
+            assert_eq!(chain[0], emoji);
+            assert!(chain.contains(&latin));
+            assert!(chain.contains(&bold_latin));
+
+            let engine = TextEngine::new(db);
+            let style = TextStyle {
+                font_size: 32.0,
+                font_index: emoji,
+                ..Default::default()
+            };
+            let shaped = engine.shape("A😀", &style, None).unwrap();
+            let glyphs: Vec<_> = shaped.glyphs().cloned().collect();
+            let a = glyphs.iter().find(|g| g.cluster == 0).expect("A glyph");
+            assert_eq!(a.font_index, latin, "ASCII should fall back to Latin face");
+            let emoji_glyph = glyphs
+                .iter()
+                .find(|g| g.font_index == emoji && g.glyph_id != 0)
+                .expect("emoji glyph should use emoji face");
+            assert!(emoji_glyph.cluster >= 1);
+
+            let mut atlas = GlyphAtlas::new(256).unwrap();
+            for g in shaped.glyphs() {
+                let _ = engine.rasterize_glyph(g, style.font_size, &mut atlas);
+            }
+            assert!(atlas.has_color_glyphs(), "expected color bitmap glyph in atlas");
+            assert!(atlas.color_version() > 0);
+            let key = GlyphKey::new(emoji, emoji_glyph.glyph_id, style.font_size);
+            assert!(atlas.is_color_glyph(&key));
+            let entry = atlas.peek_color(&key).expect("color atlas entry");
+            assert!(!entry.rect.is_empty());
+            let data = atlas.color_atlas_data();
+            let dim = atlas.dimension() as usize;
+            let mut colored = false;
+            for y in entry.rect.y..entry.rect.y + entry.rect.height {
+                for x in entry.rect.x..entry.rect.x + entry.rect.width {
+                    let i = (y as usize * dim + x as usize) * 4;
+                    let (r, g, b, a) = (data[i], data[i + 1], data[i + 2], data[i + 3]);
+                    if a > 0 && (r.max(g).max(b) as i32 - r.min(g).min(b) as i32) > 24 {
+                        colored = true;
+                        break;
+                    }
+                }
+                if colored {
+                    break;
+                }
+            }
+            assert!(colored, "color bitmap glyph should contain non-gray pixels");
         }
     }
 

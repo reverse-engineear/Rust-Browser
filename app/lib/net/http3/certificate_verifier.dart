@@ -472,6 +472,9 @@ class X509PublicKey {
   final BigInt? ecY;
   final Uint8List? rawKey;
 
+  /// Raw DER SubjectPublicKeyInfo when this key was parsed from DER/PEM.
+  final Uint8List? spkiDer;
+
   const X509PublicKey({
     required this.type,
     this.rsaModulus,
@@ -479,6 +482,7 @@ class X509PublicKey {
     this.ecX,
     this.ecY,
     this.rawKey,
+    this.spkiDer,
   });
 
   int? get rsaModulusBits => rsaModulus?.bitLength;
@@ -984,6 +988,13 @@ class X509Certificate {
   final Uint8List signatureValue;
   final List<String> criticalExtensions;
 
+  /// Raw DER SubjectPublicKeyInfo (`SEQUENCE`) from the certificate.
+  final Uint8List subjectPublicKeyInfo;
+
+  /// Raw public key bits from the SubjectPublicKeyInfo BIT STRING (without
+  /// the unused-bits prefix byte). OCSP CertID issuerKeyHash hashes this.
+  final Uint8List subjectPublicKey;
+
   X509Certificate._({
     required this.der,
     required this.version,
@@ -1007,6 +1018,8 @@ class X509Certificate {
     required this.tbsCertificate,
     required this.signatureValue,
     required this.criticalExtensions,
+    required this.subjectPublicKeyInfo,
+    required this.subjectPublicKey,
   });
 
   bool get hasKeyUsage => keyUsage.isNotEmpty;
@@ -1170,6 +1183,15 @@ class X509Certificate {
       throw const FormatException('subjectPublicKeyInfo is not a SEQUENCE');
     }
     final publicKey = _parseSubjectPublicKeyInfo(spkiEl);
+    Uint8List subjectPublicKeyBits = Uint8List(0);
+    {
+      final spkiReader = spkiEl.reader;
+      spkiReader.readElement(); // AlgorithmIdentifier
+      final keyEl = spkiReader.readElement();
+      if (keyEl.tag == 0x03 && keyEl.value.isNotEmpty) {
+        subjectPublicKeyBits = Uint8List.fromList(keyEl.value.sublist(1));
+      }
+    }
 
     var hasBasicConstraints = false;
     var isCa = false;
@@ -1342,6 +1364,8 @@ class X509Certificate {
       tbsCertificate: Uint8List.fromList(tbsEl.raw),
       signatureValue: signatureValue,
       criticalExtensions: List<String>.unmodifiable(criticalExtensions),
+      subjectPublicKeyInfo: Uint8List.fromList(spkiEl.raw),
+      subjectPublicKey: subjectPublicKeyBits,
     );
   }
 
@@ -1436,6 +1460,7 @@ class X509Certificate {
         type: X509PublicKeyType.rsa,
         rsaModulus: n,
         rsaExponent: e,
+        spkiDer: Uint8List.fromList(spki.raw),
       );
     }
     if (oid == _oidEcPublicKey) {
@@ -1443,6 +1468,7 @@ class X509Certificate {
         return X509PublicKey(
           type: X509PublicKeyType.unsupported,
           rawKey: Uint8List.fromList(keyBits),
+          spkiDer: Uint8List.fromList(spki.raw),
         );
       }
       final curveOid = _decodeOid(params.value);
@@ -1458,6 +1484,7 @@ class X509Certificate {
         return X509PublicKey(
           type: X509PublicKeyType.unsupported,
           rawKey: Uint8List.fromList(keyBits),
+          spkiDer: Uint8List.fromList(spki.raw),
         );
       }
       if (keyBits.length != 1 + 2 * coordinateLength || keyBits[0] != 0x04) {
@@ -1471,6 +1498,7 @@ class X509Certificate {
         ecX: x,
         ecY: y,
         rawKey: Uint8List.fromList(keyBits),
+        spkiDer: Uint8List.fromList(spki.raw),
       );
     }
     if (oid == _oidEd25519) {
@@ -1480,11 +1508,13 @@ class X509Certificate {
       return X509PublicKey(
         type: X509PublicKeyType.ed25519,
         rawKey: Uint8List.fromList(keyBits),
+        spkiDer: Uint8List.fromList(spki.raw),
       );
     }
     return X509PublicKey(
       type: X509PublicKeyType.unsupported,
       rawKey: Uint8List.fromList(keyBits),
+      spkiDer: Uint8List.fromList(spki.raw),
     );
   }
 }
@@ -1553,6 +1583,69 @@ bool _verifyWithPublicKey(
   } catch (_) {
     return false;
   }
+}
+
+/// Parses a DER-encoded SubjectPublicKeyInfo (for example from a CT log key
+/// or OCSP responder key). Throws [FormatException] when malformed.
+X509PublicKey parseX509PublicKeyFromSpki(List<int> spkiDer) {
+  final der = Uint8List.fromList(spkiDer);
+  final top = _DerReader(der).readElement();
+  if (top.tag != 0x30 || top.raw.length != der.length) {
+    throw const FormatException('Invalid SubjectPublicKeyInfo DER');
+  }
+  return X509Certificate._parseSubjectPublicKeyInfo(top);
+}
+
+/// Parses a PEM `PUBLIC KEY` (SubjectPublicKeyInfo) block.
+X509PublicKey parseX509PublicKeyPem(String pem) {
+  final re = RegExp(
+    r'-----BEGIN PUBLIC KEY-----([\s\S]*?)-----END PUBLIC KEY-----',
+  );
+  final match = re.firstMatch(pem);
+  if (match == null) {
+    throw const FormatException('PEM PUBLIC KEY block not found');
+  }
+  final body = match.group(1)!.replaceAll(RegExp(r'\s+'), '');
+  if (body.isEmpty) {
+    throw const FormatException('Empty PEM PUBLIC KEY block');
+  }
+  return parseX509PublicKeyFromSpki(base64Decode(body));
+}
+
+/// Verifies [signature] over [message] with [key] using [algorithm]. Never
+/// throws for malformed signatures; returns false instead.
+bool verifyX509SignatureWithAlgorithm(
+  X509PublicKey key,
+  X509SignatureAlgorithm algorithm,
+  List<int> message,
+  List<int> signature,
+) {
+  return _verifyWithPublicKey(
+    key,
+    algorithm,
+    Uint8List.fromList(message),
+    Uint8List.fromList(signature),
+  );
+}
+
+/// Verifies [signature] over [message] with [key] using the signature
+/// algorithm identified by [algorithmOid] (for example
+/// `1.2.840.113549.1.1.11` for sha256WithRSAEncryption). Returns false for
+/// unknown algorithms or invalid signatures.
+bool verifyX509Signature(
+  X509PublicKey key,
+  String algorithmOid,
+  List<int> message,
+  List<int> signature,
+) {
+  final algorithm = _signatureAlgorithmFromOid(algorithmOid);
+  if (algorithm == X509SignatureAlgorithm.unknown) return false;
+  return verifyX509SignatureWithAlgorithm(
+    key,
+    algorithm,
+    message,
+    signature,
+  );
 }
 
 // ---------------------------------------------------------------------------

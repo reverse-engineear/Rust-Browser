@@ -276,6 +276,15 @@ class SandboxUiController {
   final SandboxUiEngineOpener? engineOpener;
   final SandboxSupervisor? supervisor;
 
+  /// Keep sandboxed renderer processes alive for reuse by later renders of
+  /// the same origin (bounded LRU pool), instead of opening and closing a
+  /// worker for every document. Opt-in so callers/tests that expect one-shot
+  /// leases keep their behavior unless enabled.
+  final bool reuseRenderers;
+
+  /// Maximum number of pooled per-origin renderer leases.
+  final int maxReusableRenderers;
+
   bool _requireIsolation;
   SandboxSupervisor? _ownedSupervisor;
   SandboxSiteHost? _host;
@@ -284,6 +293,8 @@ class SandboxUiController {
   final LinkedHashMap<String, SandboxUiRenderResult> _cache =
       LinkedHashMap<String, SandboxUiRenderResult>();
   _EngineLease? _activeLease;
+  final LinkedHashMap<String, _EngineLease> _rendererPool =
+      LinkedHashMap<String, _EngineLease>();
   int _epoch = 0;
   bool _disposed = false;
 
@@ -298,14 +309,55 @@ class SandboxUiController {
     int cacheCapacity = defaultSandboxUiCacheCapacity,
     this.engineOpener,
     this.supervisor,
+    this.reuseRenderers = false,
+    int maxReusableRenderers = 4,
   })  : _requireIsolation = requireIsolation,
-        cacheCapacity = cacheCapacity < 0 ? 0 : cacheCapacity;
+        cacheCapacity = cacheCapacity < 0 ? 0 : cacheCapacity,
+        maxReusableRenderers =
+            maxReusableRenderers < 1 ? 1 : maxReusableRenderers;
 
   bool get isDisposed => _disposed;
   bool get requireIsolation => _requireIsolation;
   SandboxUiStatus? get status => _status;
   SandboxUiStatus get currentStatus => _status ?? SandboxUiStatus.unknown;
   int get cacheSize => _cache.length;
+
+  /// Number of live renderer leases currently held for same-origin reuse.
+  int get rendererPoolSize => _rendererPool.length;
+
+  static String _reuseKeyFor(String url) {
+    try {
+      final uri = Uri.parse(url);
+      if (uri.hasScheme && uri.host.isNotEmpty) {
+        final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
+        return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}:$port';
+      }
+    } catch (_) {}
+    return url;
+  }
+
+  void clearRendererPool() {
+    final leases = _rendererPool.values.toList(growable: false);
+    _rendererPool.clear();
+    for (final lease in leases) {
+      unawaited(lease.close('pool-cleared'));
+    }
+  }
+
+  Future<void> _evictOldestPooled(Set<_EngineLease> protect) async {
+    while (_rendererPool.length > maxReusableRenderers) {
+      String? victimKey;
+      for (final entry in _rendererPool.entries) {
+        if (!protect.contains(entry.value)) {
+          victimKey = entry.key;
+          break;
+        }
+      }
+      if (victimKey == null) break;
+      final victim = _rendererPool.remove(victimKey);
+      if (victim != null) await victim.close('pool-evicted');
+    }
+  }
 
   void setRequireIsolation(bool value) {
     if (_requireIsolation == value) return;
@@ -785,73 +837,93 @@ class SandboxUiController {
 
     _EngineLease? lease;
     SandboxSiteHost? host;
+    final reuseKey = _reuseKeyFor(target);
     try {
       host = _ensureHost();
       final effectiveResources = _effectiveResources();
-      final open = engineOpener ?? _defaultOpen;
-      final opened = await open(
-        host,
-        url: target,
-        rendererPath: rendererPath,
-        resources: effectiveResources,
-        handshakeTimeout: handshakeTimeout,
-        allowFallback: false,
-      );
-      if (_disposed || renderEpoch != _epoch) {
-        final discarded = opened.renderer;
-        if (discarded != null) await _closeUnleased(host, discarded);
-        return _cancelledResult();
+      if (reuseRenderers && _rendererPool.containsKey(reuseKey)) {
+        final pooled = _rendererPool.remove(reuseKey)!;
+        final pooledEngine = pooled.engine;
+        if (!pooled._closed &&
+            !pooledEngine.inProcess &&
+            pooledEngine.enforced &&
+            !pooledEngine.sandboxRenderer.isDisposed &&
+            (pooledEngine.sandboxRenderer.isReady ||
+                pooledEngine.sandboxRenderer.isActive)) {
+          lease = pooled;
+        } else {
+          await pooled.close('pool-stale');
+        }
       }
-      if (!opened.ok || opened.renderer == null) {
-        final reason = opened.fallbackReason ??
-            opened.error ??
-            'sandbox renderer failed to open';
-        _status = probed.copyWith(
-          available: false,
-          enforced: false,
-          fallback: true,
-          reason: reason,
-          error: reason,
-          appliedIsolation: const {},
-          probed: true,
+      if (lease == null) {
+        final open = engineOpener ?? _defaultOpen;
+        final opened = await open(
+          host,
+          url: target,
+          rendererPath: rendererPath,
+          resources: effectiveResources,
+          handshakeTimeout: handshakeTimeout,
+          allowFallback: false,
         );
-        return SandboxUiRenderResult(
-          scene: null,
-          fallback: true,
-          error: reason,
-          code: opened.code ?? 'open_failed',
-          enforced: false,
-        );
+        if (_disposed || renderEpoch != _epoch) {
+          final discarded = opened.renderer;
+          if (discarded != null) await _closeUnleased(host, discarded);
+          return _cancelledResult();
+        }
+        if (!opened.ok || opened.renderer == null) {
+          final reason = opened.fallbackReason ??
+              opened.error ??
+              'sandbox renderer failed to open';
+          _status = probed.copyWith(
+            available: false,
+            enforced: false,
+            fallback: true,
+            reason: reason,
+            error: reason,
+            appliedIsolation: const {},
+            probed: true,
+          );
+          return SandboxUiRenderResult(
+            scene: null,
+            fallback: true,
+            error: reason,
+            code: opened.code ?? 'open_failed',
+            enforced: false,
+          );
+        }
+        final engine = opened.renderer!;
+        lease = _EngineLease(host, engine);
+        _activeLease = lease;
+        if (opened.fallback ||
+            opened.inProcessFallback ||
+            !engine.enforced ||
+            engine.inProcess) {
+          final reason = engine.fallbackReason ??
+              opened.fallbackReason ??
+              'sandbox isolation was not enforced; using in-process renderer';
+          await lease.close('fallback');
+          if (identical(_activeLease, lease)) _activeLease = null;
+          _status = probed.copyWith(
+            available: false,
+            enforced: false,
+            fallback: true,
+            reason: reason,
+            error: reason,
+            appliedIsolation: const {},
+            probed: true,
+          );
+          return SandboxUiRenderResult(
+            scene: null,
+            fallback: true,
+            error: reason,
+            code: 'fallback',
+            enforced: false,
+          );
+        }
+      } else {
+        _activeLease = lease;
       }
-      final engine = opened.renderer!;
-      lease = _EngineLease(host, engine);
-      _activeLease = lease;
-      if (opened.fallback ||
-          opened.inProcessFallback ||
-          !engine.enforced ||
-          engine.inProcess) {
-        final reason = engine.fallbackReason ??
-            opened.fallbackReason ??
-            'sandbox isolation was not enforced; using in-process renderer';
-        await lease.close('fallback');
-        if (identical(_activeLease, lease)) _activeLease = null;
-        _status = probed.copyWith(
-          available: false,
-          enforced: false,
-          fallback: true,
-          reason: reason,
-          error: reason,
-          appliedIsolation: const {},
-          probed: true,
-        );
-        return SandboxUiRenderResult(
-          scene: null,
-          fallback: true,
-          error: reason,
-          code: 'fallback',
-          enforced: false,
-        );
-      }
+      final engine = lease.engine;
 
       final isolation = _isolationOf(engine);
       _status = probed.copyWith(
@@ -944,6 +1016,15 @@ class SandboxUiController {
         appliedIsolation: isolation,
       );
       _cachePut(cacheKey, result);
+      if (reuseRenderers) {
+        if (identical(_activeLease, lease)) _activeLease = null;
+        // Re-insert at the most-recently-used end of the bounded pool and
+        // close any evicted lease.
+        _rendererPool.remove(reuseKey);
+        _rendererPool[reuseKey] = lease;
+        lease = null;
+        await _evictOldestPooled(<_EngineLease>{});
+      }
       return result;
     } catch (error) {
       if (_disposed || renderEpoch != _epoch) return _cancelledResult();
@@ -1019,6 +1100,11 @@ class SandboxUiController {
     _activeLease = null;
     if (lease != null) {
       await lease.close('disposed');
+    }
+    final pooled = _rendererPool.values.toList(growable: false);
+    _rendererPool.clear();
+    for (final pooledLease in pooled) {
+      await pooledLease.close('disposed');
     }
     _cache.clear();
     _status = _disposedStatus();

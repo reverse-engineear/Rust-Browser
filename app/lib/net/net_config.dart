@@ -503,3 +503,93 @@ class ProxyConfig {
       'ProxyConfig(http=${httpProxy ?? ''}, https=${httpsProxy ?? ''}, '
       'all=${allProxy ?? ''}, no=${noProxy ?? ''})';
 }
+
+/// Optional secure DNS (DoH/DoT) configuration hook.
+///
+/// Read from environment variables by [fromEnvironment]:
+///  - `DOH_URL` / `doh_url`: RFC 8484 DoH endpoint URL (https; loopback http
+///    is accepted for local testing).
+///  - `DOH_PREFER_GET` / `doh_prefer_get`: use GET instead of POST when true.
+///  - `DOT_HOST` / `dot_host` and `DOT_PORT` / `dot_port`: DNS-over-TLS target
+///    (default port 853) used when no DoH URL is configured.
+///  - `SECURE_DNS_TIMEOUT_MS` / `secure_dns_timeout_ms`: per-query timeout.
+///
+/// No secure DNS is enabled unless explicitly configured; existing networking
+/// behavior is unchanged when this returns [disabled].
+class SecureDnsConfig {
+  final Uri? dohEndpoint;
+  final bool dohPreferGet;
+  final String? dotHost;
+  final int dotPort;
+  final Duration timeout;
+  final bool allowInsecure;
+
+  const SecureDnsConfig({
+    this.dohEndpoint,
+    this.dohPreferGet = false,
+    this.dotHost,
+    this.dotPort = 853,
+    this.timeout = const Duration(seconds: 5),
+    this.allowInsecure = false,
+  });
+
+  static const SecureDnsConfig disabled = SecureDnsConfig();
+
+  bool get isConfigured => dohEndpoint != null || dotHost != null;
+
+  factory SecureDnsConfig.fromEnvironment({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    String? read(String lower, String upper) {
+      final lowerValue = env[lower];
+      if (lowerValue != null && lowerValue.trim().isNotEmpty) {
+        return lowerValue.trim();
+      }
+      final upperValue = env[upper];
+      if (upperValue != null && upperValue.trim().isNotEmpty) {
+        return upperValue.trim();
+      }
+      return null;
+    }
+
+    Uri? parseDoh(String? raw) {
+      if (raw == null) return null;
+      final uri = Uri.tryParse(raw);
+      if (uri == null) return null;
+      final scheme = uri.scheme.toLowerCase();
+      if ((scheme != 'https' && scheme != 'http') || uri.host.isEmpty) {
+        return null;
+      }
+      return uri;
+    }
+
+    final dohUrl = read('doh_url', 'DOH_URL');
+    final dotHost = read('dot_host', 'DOT_HOST');
+    final dotPortRaw = read('dot_port', 'DOT_PORT');
+    final parsedPort = dotPortRaw == null ? null : int.tryParse(dotPortRaw);
+    final dotPort = parsedPort != null && parsedPort > 0 && parsedPort <= 65535
+        ? parsedPort
+        : 853;
+    final timeoutRaw = read('secure_dns_timeout_ms', 'SECURE_DNS_TIMEOUT_MS');
+    final timeoutMs = timeoutRaw == null ? null : int.tryParse(timeoutRaw);
+    final timeout = timeoutMs != null && timeoutMs > 0
+        ? Duration(milliseconds: timeoutMs)
+        : const Duration(seconds: 5);
+    final preferGetRaw = read('doh_prefer_get', 'DOH_PREFER_GET');
+    final preferGet = preferGetRaw == '1' ||
+        preferGetRaw?.toLowerCase() == 'true' ||
+        preferGetRaw?.toLowerCase() == 'yes';
+    final endpoint = parseDoh(dohUrl);
+    return SecureDnsConfig(
+      dohEndpoint: endpoint,
+      dohPreferGet: preferGet,
+      dotHost: endpoint == null ? dotHost : null,
+      dotPort: dotPort,
+      timeout: timeout,
+    );
+  }
+
+  @override
+  String toString() =>
+      'SecureDnsConfig(doh=${dohEndpoint ?? ''}, dot=${dotHost ?? ''}:$dotPort, '
+      'preferGet=$dohPreferGet, timeout=${timeout.inMilliseconds}ms)';
+}

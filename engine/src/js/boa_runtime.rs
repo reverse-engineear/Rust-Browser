@@ -13230,6 +13230,7 @@ const PRELUDE_AUDIO: &str = r##"
       this.automationRate = 'a-rate';
       this._events = [];
       this._connections = [];
+      this._incoming = [];
     }
     get value() {
       if (!this._events.length) return this._value;
@@ -13363,6 +13364,8 @@ const PRELUDE_AUDIO: &str = r##"
       this._id = __audioIdSeq++;
       this._connections = [];
       this._inputs = [];
+      this._incoming = [];
+      this._kind = 'node';
       this.numberOfInputs = 1;
       this.numberOfOutputs = 1;
       this.channelCount = 2;
@@ -13376,18 +13379,37 @@ const PRELUDE_AUDIO: &str = r##"
       const inIdx = input === undefined ? 0 : Number(input) || 0;
       if (destination instanceof AudioParam) {
         this._connections.push({ destination: destination, output: outIdx, input: inIdx, isParam: true });
+        destination._incoming.push({ source: this, output: outIdx });
         if (destination._connections.indexOf(this) < 0) destination._connections.push(this);
         return undefined;
       }
       if (!(destination instanceof AudioNode)) throw new TypeError('connect destination must be an AudioNode or AudioParam');
       this._connections.push({ destination: destination, output: outIdx, input: inIdx, isParam: false });
+      destination._incoming.push({ source: this, output: outIdx, input: inIdx });
       if (destination._inputs.indexOf(this) < 0) destination._inputs.push(this);
       if (this.context && this.context._nodes && this.context._nodes.indexOf(destination) < 0) this.context._nodes.push(destination);
       return destination;
     }
     disconnect() {
+      const self = this;
+      function removeIncoming(conn) {
+        const dest = conn.destination;
+        if (!dest || !dest._incoming) return;
+        for (let i = dest._incoming.length - 1; i >= 0; i--) {
+          const e = dest._incoming[i];
+          if (e.source === self && (e.output || 0) === (conn.output || 0) && (conn.isParam || (e.input || 0) === (conn.input || 0))) {
+            dest._incoming.splice(i, 1);
+            break;
+          }
+        }
+        if (conn.isParam && dest._connections) {
+          const pi = dest._connections.indexOf(self);
+          if (pi >= 0) dest._connections.splice(pi, 1);
+        }
+      }
       if (arguments.length === 0) {
         for (const c of this._connections) {
+          removeIncoming(c);
           if (!c.isParam && c.destination && c.destination._inputs) {
             const i = c.destination._inputs.indexOf(this);
             if (i >= 0) c.destination._inputs.splice(i, 1);
@@ -13397,15 +13419,17 @@ const PRELUDE_AUDIO: &str = r##"
         return undefined;
       }
       const first = arguments[0];
-      let dest = null, output = null;
-      if (typeof first === 'number') { output = Number(first); }
-      else { dest = first; if (arguments.length > 1) output = Number(arguments[1]); }
+      let dest = null, output = null, input = null;
+      if (typeof first === 'number') { output = Number(first); if (arguments.length > 1) input = Number(arguments[1]); }
+      else { dest = first; if (arguments.length > 1) output = Number(arguments[1]); if (arguments.length > 2) input = Number(arguments[2]); }
       const keep = [];
       for (const c of this._connections) {
         let match = true;
         if (dest !== null) match = c.destination === dest;
         if (match && output !== null) match = c.output === output;
+        if (match && input !== null) match = c.input === input;
         if (match) {
+          removeIncoming(c);
           if (!c.isParam && c.destination && c.destination._inputs) {
             const i = c.destination._inputs.indexOf(this);
             if (i >= 0) c.destination._inputs.splice(i, 1);
@@ -13425,6 +13449,7 @@ const PRELUDE_AUDIO: &str = r##"
   class AudioDestinationNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'destination';
       this.numberOfInputs = 1;
       this.numberOfOutputs = 0;
       this.maxChannelCount = 2;
@@ -13498,6 +13523,7 @@ const PRELUDE_AUDIO: &str = r##"
   class OscillatorNode extends AudioScheduledSourceNode {
     constructor(context) {
       super(context);
+      this._kind = 'oscillator';
       this._type = 'sine';
       this.frequency = new AudioParam(context, 'frequency', 440, -24000, 24000);
       this.detune = new AudioParam(context, 'detune', 0, -153600, 153600);
@@ -13514,6 +13540,7 @@ const PRELUDE_AUDIO: &str = r##"
   class GainNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'gain';
       this.gain = new AudioParam(context, 'gain', 1, -3.4028235e38, 3.4028235e38);
     }
   }
@@ -13521,6 +13548,7 @@ const PRELUDE_AUDIO: &str = r##"
   class ConstantSourceNode extends AudioScheduledSourceNode {
     constructor(context) {
       super(context);
+      this._kind = 'constant';
       this.offset = new AudioParam(context, 'offset', 1);
     }
   }
@@ -13528,6 +13556,8 @@ const PRELUDE_AUDIO: &str = r##"
   class AnalyserNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'analyser';
+      this._captured = [];
       this.numberOfInputs = 1;
       this.numberOfOutputs = 1;
       this._fftSize = 2048;
@@ -13545,19 +13575,29 @@ const PRELUDE_AUDIO: &str = r##"
       this._fftSize = n;
     }
     get frequencyBinCount() { return this._fftSize / 2; }
-    getByteFrequencyData(array) {
-      if (!array || typeof array.length !== 'number') return;
-      const n = Math.min(array.length | 0, this.frequencyBinCount | 0);
-      for (let i = 0; i < n; i++) {
-        const env = 1 - i / (n + 1);
-        const v = Math.round(128 + 100 * Math.sin(i * 0.23 + 0.4) * env + 24 * Math.cos(i * 0.71));
-        array[i] = Math.max(0, Math.min(255, v));
-      }
-    }
     getFloatFrequencyData(array) {
       if (!array || typeof array.length !== 'number') return;
       const n = Math.min(array.length | 0, this.frequencyBinCount | 0);
       const lo = this.minDecibels, hi = this.maxDecibels;
+      if (this._captured && this._captured.length) {
+        const cap = this._captured;
+        const N = Math.min(this._fftSize | 0, 512, cap.length);
+        const start = cap.length - N;
+        for (let k = 0; k < n; k++) {
+          if (k > N / 2) { array[k] = lo; continue; }
+          let re = 0, im = 0;
+          for (let i = 0; i < N; i++) {
+            const x = cap[start + i];
+            const ang = 2 * Math.PI * k * i / N;
+            re += x * Math.cos(ang);
+            im -= x * Math.sin(ang);
+          }
+          const mag = Math.sqrt(re * re + im * im) / Math.max(1, N / 2);
+          const db = mag > 1e-12 ? 20 * Math.log10(mag) : lo;
+          array[k] = Math.max(lo, Math.min(hi, db));
+        }
+        return;
+      }
       for (let i = 0; i < n; i++) {
         const env = 1 - i / (n + 1);
         const base = lo + (hi - lo) * env * 0.85;
@@ -13565,9 +13605,37 @@ const PRELUDE_AUDIO: &str = r##"
         array[i] = Math.max(lo, Math.min(hi, v));
       }
     }
+    getByteFrequencyData(array) {
+      if (!array || typeof array.length !== 'number') return;
+      if (this._captured && this._captured.length) {
+        const tmp = new Float32Array(Math.min(array.length | 0, this.frequencyBinCount | 0));
+        this.getFloatFrequencyData(tmp);
+        const lo = this.minDecibels, hi = this.maxDecibels;
+        for (let i = 0; i < tmp.length; i++) {
+          const v = Math.round(255 * (tmp[i] - lo) / Math.max(1e-9, hi - lo));
+          array[i] = Math.max(0, Math.min(255, v));
+        }
+        return;
+      }
+      const n = Math.min(array.length | 0, this.frequencyBinCount | 0);
+      for (let i = 0; i < n; i++) {
+        const env = 1 - i / (n + 1);
+        const v = Math.round(128 + 100 * Math.sin(i * 0.23 + 0.4) * env + 24 * Math.cos(i * 0.71));
+        array[i] = Math.max(0, Math.min(255, v));
+      }
+    }
     getByteTimeDomainData(array) {
       if (!array || typeof array.length !== 'number') return;
       const n = Math.min(array.length | 0, this._fftSize | 0);
+      if (this._captured && this._captured.length) {
+        const cap = this._captured;
+        const start = Math.max(0, cap.length - n);
+        for (let i = 0; i < n; i++) {
+          const x = start + i < cap.length ? cap[start + i] : 0;
+          array[i] = Math.max(0, Math.min(255, Math.round(128 * (1 + x))));
+        }
+        return;
+      }
       for (let i = 0; i < n; i++) {
         const v = Math.round(128 + 64 * Math.sin(i * 0.2));
         array[i] = Math.max(0, Math.min(255, v));
@@ -13576,6 +13644,12 @@ const PRELUDE_AUDIO: &str = r##"
     getFloatTimeDomainData(array) {
       if (!array || typeof array.length !== 'number') return;
       const n = Math.min(array.length | 0, this._fftSize | 0);
+      if (this._captured && this._captured.length) {
+        const cap = this._captured;
+        const start = Math.max(0, cap.length - n);
+        for (let i = 0; i < n; i++) array[i] = start + i < cap.length ? cap[start + i] : 0;
+        return;
+      }
       for (let i = 0; i < n; i++) array[i] = 0.5 * Math.sin(i * 0.2);
     }
   }
@@ -13583,6 +13657,7 @@ const PRELUDE_AUDIO: &str = r##"
   class AudioBufferSourceNode extends AudioScheduledSourceNode {
     constructor(context) {
       super(context);
+      this._kind = 'bufferSource';
       this.buffer = null;
       this.playbackRate = new AudioParam(context, 'playbackRate', 1);
       this.detune = new AudioParam(context, 'detune', 0);
@@ -13600,6 +13675,7 @@ const PRELUDE_AUDIO: &str = r##"
   class MediaStreamAudioSourceNode extends AudioNode {
     constructor(context, mediaStream) {
       super(context);
+      this._kind = 'mediaSource';
       this.numberOfInputs = 0;
       this.numberOfOutputs = 1;
       this.mediaStream = mediaStream || null;
@@ -13609,6 +13685,7 @@ const PRELUDE_AUDIO: &str = r##"
   class MediaStreamAudioDestinationNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'mediaDest';
       this.numberOfInputs = 1;
       this.numberOfOutputs = 1;
       if (typeof window.MediaStream === 'function') {
@@ -13630,6 +13707,8 @@ const PRELUDE_AUDIO: &str = r##"
   class BiquadFilterNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'biquad';
+      this._z1 = []; this._z2 = []; this._biLastStamp = -2;
       this.type = 'lowpass';
       this.frequency = new AudioParam(context, 'frequency', 350, 0, 22050);
       this.detune = new AudioParam(context, 'detune', 0);
@@ -13648,6 +13727,8 @@ const PRELUDE_AUDIO: &str = r##"
   class DynamicsCompressorNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'compressor';
+      this._compLastStamp = -2; this._compEnv = 0;
       this.threshold = new AudioParam(context, 'threshold', -24);
       this.knee = new AudioParam(context, 'knee', 30);
       this.ratio = new AudioParam(context, 'ratio', 12);
@@ -13660,13 +13741,16 @@ const PRELUDE_AUDIO: &str = r##"
   class DelayNode extends AudioNode {
     constructor(context, maxDelayTime) {
       super(context);
-      this.delayTime = new AudioParam(context, 'delayTime', 0, 0, Math.max(1, Number(maxDelayTime) || 1));
+      this._kind = 'delay';
+      this._maxDelay = Math.max(1, Number(maxDelayTime) || 1);
+      this.delayTime = new AudioParam(context, 'delayTime', 0, 0, this._maxDelay);
     }
   }
 
   class StereoPannerNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'panner';
       this.pan = new AudioParam(context, 'pan', 0, -1, 1);
     }
   }
@@ -13674,6 +13758,7 @@ const PRELUDE_AUDIO: &str = r##"
   class ChannelSplitterNode extends AudioNode {
     constructor(context, channels) {
       super(context);
+      this._kind = 'splitter';
       this.numberOfOutputs = Math.max(1, Number(channels) || 2);
       this.channelCount = this.numberOfOutputs;
     }
@@ -13682,6 +13767,7 @@ const PRELUDE_AUDIO: &str = r##"
   class ChannelMergerNode extends AudioNode {
     constructor(context, channels) {
       super(context);
+      this._kind = 'merger';
       this.numberOfInputs = Math.max(1, Number(channels) || 2);
       this.channelCount = 1;
     }
@@ -13690,6 +13776,7 @@ const PRELUDE_AUDIO: &str = r##"
   class WaveShaperNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'waveshaper';
       this.curve = null;
       this.oversample = 'none';
     }
@@ -13698,6 +13785,7 @@ const PRELUDE_AUDIO: &str = r##"
   class ConvolverNode extends AudioNode {
     constructor(context) {
       super(context);
+      this._kind = 'convolver';
       this.buffer = null;
       this.normalize = true;
     }
@@ -13737,6 +13825,436 @@ const PRELUDE_AUDIO: &str = r##"
       const n = Math.min(source.length, Math.max(0, dst.length - start));
       for (let i = 0; i < n; i++) dst[start + i] = source[i];
     }
+    toWav() {
+      const ch = this.numberOfChannels;
+      const frames = this.length;
+      const dataBytes = frames * ch * 2;
+      const ab = new ArrayBuffer(44 + dataBytes);
+      const dv = new DataView(ab);
+      function writeStr(off, s) { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); }
+      writeStr(0, 'RIFF');
+      dv.setUint32(4, 36 + dataBytes, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, ch, true);
+      dv.setUint32(24, this.sampleRate, true);
+      dv.setUint32(28, this.sampleRate * ch * 2, true);
+      dv.setUint16(32, ch * 2, true);
+      dv.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      dv.setUint32(40, dataBytes, true);
+      let off = 44;
+      for (let i = 0; i < frames; i++) {
+        for (let c = 0; c < ch; c++) {
+          let x = this._channels[c][i];
+          if (!isFinite(x)) x = 0;
+          x = Math.max(-1, Math.min(1, x));
+          const s = Math.round(x < 0 ? x * 32768 : x * 32767);
+          dv.setInt16(off, s, true);
+          off += 2;
+        }
+      }
+      return ab;
+    }
+  }
+
+  function __audioNodeActive(node, t) {
+    if (!node._started) return false;
+    if (t < node._startTime - 1e-12) return false;
+    if (node._stopped && t >= node._stopTime - 1e-12) return false;
+    return true;
+  }
+  function __audioParamAt(param, t, stamp) {
+    if (!param) return 0;
+    let v = param._computeValue(t);
+    if (param._incoming && param._incoming.length) {
+      if (param._rBusyStamp === stamp) return v;
+      param._rBusyStamp = stamp;
+      try {
+        for (let i = 0; i < param._incoming.length; i++) {
+          const ent = param._incoming[i];
+          const out = __audioPull(ent.source, ent.output || 0, t, stamp);
+          if (!out || !out.length) continue;
+          let s = 0;
+          for (let c = 0; c < out.length; c++) s += Number(out[c]) || 0;
+          v += out.length === 1 ? s : s / out.length;
+        }
+      } finally {
+        param._rBusyStamp = -1;
+      }
+    }
+    return v;
+  }
+  function __audioSumInputs(node, inIdx, t, stamp, fixedCh) {
+    const inc = node._incoming;
+    if (!inc || !inc.length) return null;
+    const parts = [];
+    let maxCh = 0;
+    for (let i = 0; i < inc.length; i++) {
+      const c = inc[i];
+      if ((c.input || 0) !== inIdx) continue;
+      const src = __audioPull(c.source, c.output || 0, t, stamp);
+      if (!src || !src.length) continue;
+      parts.push(src);
+      if (src.length > maxCh) maxCh = src.length;
+    }
+    if (!parts.length) return null;
+    const ch = Math.max(1, fixedCh || maxCh || 1);
+    const out = new Array(ch);
+    for (let c = 0; c < ch; c++) out[c] = 0;
+    for (let pi = 0; pi < parts.length; pi++) {
+      const src = parts[pi];
+      if (src.length === 1) {
+        const v = Number(src[0]) || 0;
+        for (let c = 0; c < ch; c++) out[c] += v;
+      } else if (src.length === ch) {
+        for (let c = 0; c < ch; c++) out[c] += Number(src[c]) || 0;
+      } else if (ch === 1) {
+        let s = 0;
+        for (let c = 0; c < src.length; c++) s += Number(src[c]) || 0;
+        out[0] += s / src.length;
+      } else {
+        for (let c = 0; c < ch; c++) {
+          out[c] += Number(src[c < src.length ? c : src.length - 1]) || 0;
+        }
+      }
+    }
+    return out;
+  }
+  function __audioPull(node, outIdx, t, stamp) {
+    const packet = __audioNodePacket(node, t, stamp);
+    if (!packet) return null;
+    const out = packet[outIdx || 0];
+    return out === undefined ? null : out;
+  }
+  function __audioNodePacket(node, t, stamp) {
+    if (node._rStamp === stamp && node._rPacket) return node._rPacket;
+    if (node._rBusyStamp === stamp) return null;
+    node._rBusyStamp = stamp;
+    let packet;
+    try {
+      packet = __audioRenderNode(node, t, stamp);
+    } finally {
+      node._rBusyStamp = -1;
+    }
+    node._rStamp = stamp;
+    node._rPacket = packet;
+    return packet;
+  }
+  function __audioOscSample(node, phase) {
+    const twoPi = Math.PI * 2;
+    const type = node._type;
+    if (type === 'sine') return Math.sin(phase);
+    let p = phase / twoPi;
+    p = p - Math.floor(p);
+    if (type === 'square') return p < 0.5 ? 1 : -1;
+    if (type === 'sawtooth') return 2 * p - 1;
+    if (type === 'triangle') {
+      if (p < 0.25) return 4 * p;
+      if (p < 0.75) return 2 - 4 * p;
+      return 4 * p - 4;
+    }
+    if (type === 'custom' && node._periodicWave && node._periodicWave._options) {
+      const opts = node._periodicWave._options;
+      const real = opts.real || [];
+      const imag = opts.imag || [];
+      const n = Math.max(real.length, imag.length);
+      let sum = 0;
+      for (let k = 1; k < n; k++) {
+        const a = Number(real[k]) || 0;
+        const b = Number(imag[k]) || 0;
+        sum += a * Math.cos(k * phase) + b * Math.sin(k * phase);
+      }
+      return sum;
+    }
+    return Math.sin(phase);
+  }
+  function __audioBiquadCoefs(node, t, stamp) {
+    const sr = node.context.sampleRate;
+    const f0 = Math.max(0, Math.min(sr / 2, __audioParamAt(node.frequency, t, stamp) * Math.pow(2, __audioParamAt(node.detune, t, stamp) / 1200)));
+    const Q = Math.max(0.0001, __audioParamAt(node.Q, t, stamp));
+    const dB = __audioParamAt(node.gain, t, stamp);
+    const w0 = 2 * Math.PI * f0 / sr;
+    const cw = Math.cos(w0), sw = Math.sin(w0);
+    const alpha = sw / (2 * Q);
+    const A = Math.pow(10, dB / 40);
+    let b0, b1, b2, a0, a1, a2;
+    const type = node.type;
+    if (type === 'highpass') { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+    else if (type === 'bandpass') { b0 = alpha; b1 = 0; b2 = -alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+    else if (type === 'notch') { b0 = 1; b1 = -2 * cw; b2 = 1; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+    else if (type === 'allpass') { b0 = 1 - alpha; b1 = -2 * cw; b2 = 1 + alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; }
+    else if (type === 'lowshelf') {
+      const s = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) - (A - 1) * cw + s); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - s);
+      a0 = (A + 1) + (A - 1) * cw + s; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - s;
+    } else if (type === 'highshelf') {
+      const s = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) + (A - 1) * cw + s); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - s);
+      a0 = (A + 1) - (A - 1) * cw + s; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - s;
+    } else if (type === 'peaking') {
+      b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A; a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+    } else {
+      b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+    }
+    return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+  }
+  function __audioRenderNode(node, t, stamp) {
+    const kind = node._kind;
+    if (kind === 'oscillator') {
+      if (!__audioNodeActive(node, t)) return [null];
+      const sr = node.context.sampleRate;
+      const freq = __audioParamAt(node.frequency, t, stamp) * Math.pow(2, __audioParamAt(node.detune, t, stamp) / 1200);
+      let phase;
+      if (node._oscLastStamp === stamp - 1) phase = node._oscPhase + 2 * Math.PI * freq / sr;
+      else phase = 2 * Math.PI * freq * Math.max(0, t - node._startTime);
+      node._oscPhase = phase;
+      node._oscLastStamp = stamp;
+      return [[__audioOscSample(node, phase)]];
+    }
+    if (kind === 'constant') {
+      if (!__audioNodeActive(node, t)) return [null];
+      return [[__audioParamAt(node.offset, t, stamp)]];
+    }
+    if (kind === 'bufferSource') {
+      if (!__audioNodeActive(node, t) || !node.buffer) return [null];
+      const buf = node.buffer;
+      const elapsed = t - node._startTime;
+      if (node._duration > 0 && elapsed >= node._duration) return [null];
+      let rate = __audioParamAt(node.playbackRate, t, stamp) * Math.pow(2, __audioParamAt(node.detune, t, stamp) / 1200);
+      if (!(rate > 0)) return [null];
+      let posFrames = (node._offset + elapsed * rate) * buf.sampleRate;
+      const total = buf.length;
+      let loopStartFrames = 0;
+      if (node.loop) {
+        loopStartFrames = Math.max(0, Math.min(total, node.loopStart * buf.sampleRate));
+        let loopEndFrames = node.loopEnd > 0 ? Math.min(total, node.loopEnd * buf.sampleRate) : total;
+        if (loopEndFrames <= loopStartFrames) { loopStartFrames = 0; loopEndFrames = total; }
+        if (posFrames >= loopEndFrames) {
+          const span = loopEndFrames - loopStartFrames;
+          posFrames = loopStartFrames + ((posFrames - loopStartFrames) % span);
+        }
+      } else if (posFrames < 0 || posFrames >= total) {
+        return [null];
+      }
+      if (posFrames < 0) posFrames = 0;
+      const i0 = Math.floor(posFrames);
+      const frac = posFrames - i0;
+      let i1 = i0 + 1;
+      if (i1 >= total) i1 = node.loop ? Math.floor(loopStartFrames) : i0;
+      const nch = buf.numberOfChannels;
+      const out = new Array(nch);
+      for (let c = 0; c < nch; c++) {
+        const ch = buf._channels[c];
+        const a = (i0 >= 0 && i0 < ch.length) ? ch[i0] : 0;
+        const b = (i1 >= 0 && i1 < ch.length) ? ch[i1] : a;
+        out[c] = a + (b - a) * frac;
+      }
+      return [out];
+    }
+    if (kind === 'gain') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      const g = __audioParamAt(node.gain, t, stamp);
+      const out = new Array(input.length);
+      for (let c = 0; c < input.length; c++) out[c] = input[c] * g;
+      return [out];
+    }
+    if (kind === 'biquad') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      if (node._biLastStamp !== stamp - 1) { node._z1 = []; node._z2 = []; }
+      node._biLastStamp = stamp;
+      const coefs = __audioBiquadCoefs(node, t, stamp);
+      const b0 = coefs[0], b1 = coefs[1], b2 = coefs[2], a1 = coefs[3], a2 = coefs[4];
+      const out = new Array(input.length);
+      for (let c = 0; c < input.length; c++) {
+        const x = input[c];
+        const z1 = node._z1[c] || 0;
+        const z2 = node._z2[c] || 0;
+        const y = b0 * x + z1;
+        node._z1[c] = b1 * x - a1 * y + z2;
+        node._z2[c] = b2 * x - a2 * y;
+        out[c] = y;
+      }
+      return [out];
+    }
+    if (kind === 'panner') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      const pan = Math.max(-1, Math.min(1, __audioParamAt(node.pan, t, stamp)));
+      let outL, outR;
+      if (input.length === 1) {
+        const x = input[0];
+        const angle = (pan + 1) * Math.PI / 4;
+        outL = x * Math.cos(angle);
+        outR = x * Math.sin(angle);
+      } else {
+        const inL = input[0], inR = input[1];
+        if (pan <= 0) {
+          const x = pan + 1;
+          const gl = Math.cos(x * Math.PI / 2);
+          const gr = Math.sin(x * Math.PI / 2);
+          outL = inL + inR * gl;
+          outR = inR * gr;
+        } else {
+          const x = pan;
+          const gl = Math.cos(x * Math.PI / 2);
+          const gr = Math.sin(x * Math.PI / 2);
+          outL = inL * gl;
+          outR = inR + inL * gr;
+        }
+      }
+      return [[outL, outR]];
+    }
+    if (kind === 'splitter') {
+      const n = node.numberOfOutputs || 1;
+      const input = __audioSumInputs(node, 0, t, stamp, n);
+      const packet = new Array(n);
+      for (let k = 0; k < n; k++) {
+        const v = input && k < input.length ? input[k] : 0;
+        packet[k] = [v];
+      }
+      return packet;
+    }
+    if (kind === 'merger') {
+      const n = node.numberOfInputs || 1;
+      const out = new Array(n);
+      for (let k = 0; k < n; k++) {
+        const input = __audioSumInputs(node, k, t, stamp, 1);
+        out[k] = input && input.length ? input[0] : 0;
+      }
+      return [out];
+    }
+    if (kind === 'delay') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      const sr = node.context.sampleRate;
+      const cap = Math.ceil(node._maxDelay * sr) + 2;
+      if (!node._delayBuf || node._delayCap !== cap || stamp === 0) {
+        node._delayBuf = [];
+        node._delayCap = cap;
+        node._delayCh = input ? input.length : 1;
+        for (let c = 0; c < node._delayCh; c++) node._delayBuf.push(new Array(cap).fill(0));
+      }
+      const nch = Math.max(node._delayCh || 1, input ? input.length : 1);
+      while (node._delayBuf.length < nch) node._delayBuf.push(new Array(cap).fill(0));
+      node._delayCh = nch;
+      const delaySec = Math.max(0, Math.min(node._maxDelay, __audioParamAt(node.delayTime, t, stamp)));
+      const dSamples = delaySec * sr;
+      const out = new Array(nch);
+      if (dSamples <= 0) {
+        for (let c = 0; c < nch; c++) out[c] = input && c < input.length ? input[c] : 0;
+      } else {
+        const pos = stamp - dSamples;
+        for (let c = 0; c < nch; c++) {
+          const hist = node._delayBuf[c];
+          let v = 0;
+          if (pos >= 0) {
+            const i0 = Math.floor(pos);
+            const frac = pos - i0;
+            const i1 = i0 + 1;
+            function readHist(k) {
+              if (k < 0) return 0;
+              if (k >= stamp) {
+                if (k === stamp && input && c < input.length) return input[c];
+                return 0;
+              }
+              if (stamp - k > cap) return 0;
+              return hist[k % cap] || 0;
+            }
+            const a = readHist(i0);
+            const b = readHist(i1);
+            v = a + (b - a) * frac;
+          }
+          out[c] = v;
+        }
+      }
+      for (let c = 0; c < nch; c++) {
+        const v = input && c < input.length ? input[c] : 0;
+        node._delayBuf[c][stamp % cap] = v;
+      }
+      return [out];
+    }
+    if (kind === 'waveshaper') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      const curve = node.curve;
+      if (!curve || !curve.length) return [input];
+      const out = new Array(input.length);
+      const last = curve.length - 1;
+      for (let c = 0; c < input.length; c++) {
+        let x = Number(input[c]) || 0;
+        const clamped = Math.max(-1, Math.min(1, x));
+        const pos = (clamped + 1) * 0.5 * last;
+        const i0 = Math.floor(pos);
+        const i1 = Math.min(last, i0 + 1);
+        const frac = pos - i0;
+        out[c] = (Number(curve[i0]) || 0) + ((Number(curve[i1]) || 0) - (Number(curve[i0]) || 0)) * frac;
+      }
+      return [out];
+    }
+    if (kind === 'compressor') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      const thresholdDb = __audioParamAt(node.threshold, t, stamp);
+      const ratio = Math.max(1, __audioParamAt(node.ratio, t, stamp));
+      const thLin = Math.pow(10, thresholdDb / 20);
+      let peak = 0;
+      for (let c = 0; c < input.length; c++) peak = Math.max(peak, Math.abs(input[c]));
+      let gain = 1;
+      if (peak > thLin && peak > 0) {
+        const overDb = 20 * Math.log10(peak / thLin);
+        const grDb = overDb * (1 - 1 / ratio);
+        gain = Math.pow(10, -grDb / 20);
+      }
+      node.reduction = 20 * Math.log10(gain);
+      const out = new Array(input.length);
+      for (let c = 0; c < input.length; c++) out[c] = input[c] * gain;
+      return [out];
+    }
+    if (kind === 'analyser') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      let mono = 0;
+      for (let c = 0; c < input.length; c++) mono += input[c];
+      mono = input.length ? mono / input.length : 0;
+      if (!node._captured) node._captured = [];
+      node._captured.push(mono);
+      if (node._captured.length > 32768) node._captured.splice(0, node._captured.length - 32768);
+      return [input];
+    }
+    if (kind === 'mediaDest' || kind === 'convolver') {
+      const input = __audioSumInputs(node, 0, t, stamp, 0);
+      if (!input) return [null];
+      if (kind === 'convolver' && node.buffer) {
+        if (!node._convPos && node._convPos !== 0) node._convPos = 0;
+      }
+      return [input];
+    }
+    if (kind === 'mediaSource') return [null];
+    const input = __audioSumInputs(node, 0, t, stamp, 0);
+    if (!input) return [null];
+    return [input];
+  }
+  function __audioRenderOffline(ctx) {
+    const len = ctx._offlineLength;
+    const nch = ctx._offlineChannels;
+    const buf = new AudioBuffer({ numberOfChannels: nch, length: len, sampleRate: ctx.sampleRate });
+    const outs = [];
+    for (let c = 0; c < nch; c++) outs.push(buf.getChannelData(c));
+    for (let i = 0; i < len; i++) {
+      const t = i / ctx.sampleRate;
+      ctx._elapsed = t;
+      ctx._renderStamp = i;
+      const mix = __audioSumInputs(ctx.destination, 0, t, i, nch);
+      if (mix) {
+        for (let c = 0; c < nch; c++) outs[c][i] = isFinite(mix[c]) ? mix[c] : 0;
+      }
+    }
+    ctx._elapsed = len / ctx.sampleRate;
+    return buf;
   }
 
   function __audioBytes(input) {
@@ -13818,9 +14336,11 @@ const PRELUDE_AUDIO: &str = r##"
       this._offlineRendering = false;
     }
     get currentTime() {
+      if (this._offlineRendering) return this._elapsed;
       if (this.state === 'running') return this._elapsed + (Date.now() - this._startWall) / 1000;
       return this._elapsed;
     }
+    _renderOffline() { return __audioRenderOffline(this); }
     _setState(next) {
       const prev = this.state;
       if (prev === next) return;
@@ -13935,13 +14455,22 @@ const PRELUDE_AUDIO: &str = r##"
       this._rendering = true;
       this._offlineRendering = true;
       this._setState('running');
-      return new Promise(function(resolve) {
+      return new Promise(function(resolve, reject) {
         Promise.resolve().then(function() {
-          const buf = new AudioBuffer({ numberOfChannels: self._offlineChannels, length: self._offlineLength, sampleRate: self.sampleRate });
+          let buf;
+          try {
+            buf = __audioRenderOffline(self);
+          } catch (e) {
+            self._rendering = false;
+            self._setState('closed');
+            self._offlineRendering = false;
+            reject(e);
+            return;
+          }
           self._rendered = true;
           self._rendering = false;
-          self._offlineRendering = false;
           self._setState('closed');
+          self._offlineRendering = false;
           resolve(buf);
         });
       });
@@ -14189,6 +14718,7 @@ const PRELUDE_RTC: &str = r##"
             if (p[i] === 'raddr' && this.relatedAddress === null) this.relatedAddress = p[i + 1];
             if (p[i] === 'rport' && this.relatedPort === null) this.relatedPort = Number(p[i + 1]) || 0;
             if (p[i] === 'tcptype' && this.tcpType === null) this.tcpType = p[i + 1];
+            if (p[i] === 'ufrag' && this.usernameFragment === null) this.usernameFragment = p[i + 1];
           }
         }
       }
@@ -14227,6 +14757,9 @@ const PRELUDE_RTC: &str = r##"
       this._pc = pc || null;
       this._messages = [];
       this._sent = [];
+      this._pending = [];
+      this._flushing = false;
+      this._closeAfterDrain = false;
       const self = this;
       Promise.resolve().then(function() {
         if (self.readyState === 'connecting') {
@@ -14240,25 +14773,74 @@ const PRELUDE_RTC: &str = r##"
     dispatchEvent(ev) { __rtcFire(this, ev && ev.type ? ev.type : 'event', ev); return true; }
     send(data) {
       if (this.readyState !== 'open') throw __rtcError('InvalidStateError', "Failed to execute 'send' on 'RTCDataChannel': readyState is not 'open'");
+      let bytes = 0;
+      if (typeof data === 'string') {
+        for (let i = 0; i < data.length; i++) {
+          const c = data.charCodeAt(i);
+          if (c < 0x80) bytes += 1;
+          else if (c < 0x800) bytes += 2;
+          else if (c >= 0xd800 && c <= 0xdbff && i + 1 < data.length) {
+            const d = data.charCodeAt(i + 1);
+            if (d >= 0xdc00 && d <= 0xdfff) { bytes += 4; i++; }
+            else bytes += 3;
+          } else bytes += 3;
+        }
+      } else if (typeof window.Blob === 'function' && data instanceof window.Blob) {
+        bytes = Number(data.size) || 0;
+      } else if (data instanceof ArrayBuffer) {
+        bytes = data.byteLength;
+      } else if (data && data.buffer instanceof ArrayBuffer && typeof data.byteLength === 'number') {
+        bytes = data.byteLength;
+      } else {
+        throw new TypeError("Failed to execute 'send' on 'RTCDataChannel': parameter 1 is not of type '(ArrayBuffer or ArrayBufferView or Blob or string)'");
+      }
       this._sent.push(data);
+      this._pending.push({ data: data, bytes: bytes });
+      this.bufferedAmount += bytes;
+      this._scheduleFlush();
+    }
+    _scheduleFlush() {
+      if (this._flushing) return;
+      this._flushing = true;
       const self = this;
-      // Local loopback echo so pages can exercise onmessage in the prototype shell.
-      Promise.resolve().then(function() {
-        if (self.readyState !== 'open') return;
-        self._messages.push(data);
-        __rtcFire(self, 'message', { data: data, origin: '', type: 'message', target: self });
-      });
+      Promise.resolve().then(function() { self._flushOne(); });
+    }
+    _flushOne() {
+      if (!this._pending.length) {
+        this._flushing = false;
+        this._finishClose();
+        return;
+      }
+      const item = this._pending.shift();
+      const before = this.bufferedAmount;
+      this.bufferedAmount = Math.max(0, before - item.bytes);
+      if (this.readyState === 'open' || this.readyState === 'closing') {
+        this._messages.push(item.data);
+        __rtcFire(this, 'message', { data: item.data, origin: '', type: 'message', target: this });
+      }
+      if (before > this.bufferedAmountLowThreshold && this.bufferedAmount <= this.bufferedAmountLowThreshold) {
+        __rtcFire(this, 'bufferedamountlow', {});
+      }
+      const self = this;
+      Promise.resolve().then(function() { self._flushOne(); });
+    }
+    _finishClose() {
+      if (!this._closeAfterDrain || this.readyState !== 'closing') return;
+      this._closeAfterDrain = false;
+      this.readyState = 'closed';
+      __rtcFire(this, 'close', {});
     }
     close() {
       if (this.readyState === 'closing' || this.readyState === 'closed') return;
       this.readyState = 'closing';
+      this._closeAfterDrain = true;
       __rtcFire(this, 'closing', {});
       const self = this;
-      Promise.resolve().then(function() {
-        if (self.readyState === 'closed') return;
-        self.readyState = 'closed';
-        __rtcFire(self, 'close', {});
-      });
+      if (!this._flushing && !this._pending.length) {
+        Promise.resolve().then(function() { self._finishClose(); });
+      } else {
+        this._scheduleFlush();
+      }
     }
   }
 
@@ -14671,13 +15253,23 @@ const PRELUDE_RTC: &str = r##"
     restartIce() {
       if (this.signalingState === 'closed') throw __rtcError('InvalidStateError', 'RTCPeerConnection is closed');
       this._gathered = false;
+      this._localIceCandidates = [];
       this.iceGatheringState = 'new';
       __rtcFire(this, 'icegatheringstatechange', {});
+      if (this.localDescription || this.currentLocalDescription) {
+        const self = this;
+        Promise.resolve().then(function() {
+          if (self.signalingState !== 'closed' && !self._gathered) self._startIceGathering();
+        });
+      }
     }
     close() {
       if (this.signalingState === 'closed') return;
       for (const dc of this._dataChannels) {
         try { dc.close(); } catch (_) {}
+      }
+      for (const tr of this._transceivers) {
+        try { tr.stop(); } catch (_) {}
       }
       this._setSignaling('closed');
       this._setIceConnection('closed');
@@ -14916,7 +15508,7 @@ const PRELUDE_WASM: &str = r##"
       case 0x7c: return 'f64';
       case 0x70: return 'funcref';
       case 0x6f: return 'externref';
-      case 0x7b: throw new CompileError('v128/SIMD is not supported');
+      case 0x7b: return 'v128';
       default: throw new CompileError('invalid value type 0x' + b.toString(16));
     }
   }
@@ -15302,10 +15894,94 @@ const PRELUDE_WASM: &str = r##"
   }
   function __wasmBlockSig(bt, mod) {
     if (bt === 0x40) return { params: [], results: [] };
-    if (bt === 0x7f || bt === 0x7e || bt === 0x7d || bt === 0x7c || bt === 0x70 || bt === 0x6f) {
+    if (bt === 0x7f || bt === 0x7e || bt === 0x7d || bt === 0x7c || bt === 0x7b || bt === 0x70 || bt === 0x6f) {
       return { params: [], results: [__wasmValType(bt)] };
     }
     throw new CompileError('invalid block type');
+  }
+
+  function __wasmSimdMemAlign(sub) {
+    if (sub === 0x00 || sub === 0x0b) return 4;
+    if ((sub >= 0x01 && sub <= 0x06) || sub === 0x0a || sub === 0x57 || sub === 0x5b || sub === 0x5d) return 3;
+    if (sub === 0x09 || sub === 0x56 || sub === 0x5a || sub === 0x5c) return 2;
+    if (sub === 0x08 || sub === 0x55 || sub === 0x59) return 1;
+    return 0;
+  }
+  function __wasmSimdLaneLimit(sub) {
+    if (sub === 0x15 || sub === 0x16 || sub === 0x17 || sub === 0x54 || sub === 0x58) return 16;
+    if (sub === 0x18 || sub === 0x19 || sub === 0x1a || sub === 0x55 || sub === 0x59) return 8;
+    if (sub === 0x1b || sub === 0x1c || sub === 0x1f || sub === 0x20 || sub === 0x56 || sub === 0x5a) return 4;
+    if (sub === 0x1d || sub === 0x1e || sub === 0x21 || sub === 0x22 || sub === 0x57 || sub === 0x5b) return 2;
+    return 0;
+  }
+  function __wasmSimdSig(sub) {
+    const V = 'v128';
+    if (sub <= 0x0a || sub === 0x5c || sub === 0x5d) return { p: ['i32'], r: [V] };
+    if (sub === 0x0b) return { p: ['i32', V], r: [] };
+    if (sub === 0x0c) return { p: [], r: [V] };
+    if (sub === 0x0d || sub === 0x0e) return { p: [V, V], r: [V] };
+    if (sub >= 0x0f && sub <= 0x11) return { p: ['i32'], r: [V] };
+    if (sub === 0x12) return { p: ['i64'], r: [V] };
+    if (sub === 0x13) return { p: ['f32'], r: [V] };
+    if (sub === 0x14) return { p: ['f64'], r: [V] };
+    if (sub === 0x15 || sub === 0x16 || sub === 0x18 || sub === 0x19 || sub === 0x1b) return { p: [V], r: ['i32'] };
+    if (sub === 0x17 || sub === 0x1a || sub === 0x1c) return { p: [V, 'i32'], r: [V] };
+    if (sub === 0x1d) return { p: [V], r: ['i64'] };
+    if (sub === 0x1e) return { p: [V, 'i64'], r: [V] };
+    if (sub === 0x1f) return { p: [V], r: ['f32'] };
+    if (sub === 0x20) return { p: [V, 'f32'], r: [V] };
+    if (sub === 0x21) return { p: [V], r: ['f64'] };
+    if (sub === 0x22) return { p: [V, 'f64'], r: [V] };
+    if (sub >= 0x23 && sub <= 0x4c) return { p: [V, V], r: [V] };
+    if (sub === 0x4d) return { p: [V], r: [V] };
+    if (sub >= 0x4e && sub <= 0x51) return { p: [V, V], r: [V] };
+    if (sub === 0x52) return { p: [V, V, V], r: [V] };
+    if (sub === 0x53) return { p: [V], r: ['i32'] };
+    if (sub >= 0x54 && sub <= 0x57) return { p: ['i32', V], r: [V] };
+    if (sub >= 0x58 && sub <= 0x5b) return { p: ['i32', V], r: [] };
+    if (sub === 0x5e || sub === 0x5f) return { p: [V], r: [V] };
+    if (sub >= 0x60 && sub <= 0x62) return { p: [V], r: [V] };
+    if (sub === 0x63 || sub === 0x64) return { p: [V], r: ['i32'] };
+    if (sub === 0x65 || sub === 0x66) return { p: [V, V], r: [V] };
+    if (sub >= 0x67 && sub <= 0x6a) return { p: [V], r: [V] };
+    if (sub >= 0x6b && sub <= 0x6d) return { p: [V, 'i32'], r: [V] };
+    if (sub >= 0x6e && sub <= 0x73) return { p: [V, V], r: [V] };
+    if (sub === 0x74 || sub === 0x75) return { p: [V], r: [V] };
+    if (sub >= 0x76 && sub <= 0x79) return { p: [V, V], r: [V] };
+    if (sub === 0x7a) return { p: [V], r: [V] };
+    if (sub === 0x7b) return { p: [V, V], r: [V] };
+    if (sub >= 0x7c && sub <= 0x7f) return { p: [V], r: [V] };
+    if (sub === 0x80 || sub === 0x81) return { p: [V], r: [V] };
+    if (sub === 0x82) return { p: [V, V], r: [V] };
+    if (sub === 0x83 || sub === 0x84) return { p: [V], r: ['i32'] };
+    if (sub === 0x85 || sub === 0x86) return { p: [V, V], r: [V] };
+    if (sub >= 0x87 && sub <= 0x8a) return { p: [V], r: [V] };
+    if (sub >= 0x8b && sub <= 0x8d) return { p: [V, 'i32'], r: [V] };
+    if (sub >= 0x8e && sub <= 0x93) return { p: [V, V], r: [V] };
+    if (sub === 0x94) return { p: [V], r: [V] };
+    if (sub >= 0x95 && sub <= 0x99) return { p: [V, V], r: [V] };
+    if (sub === 0x9b) return { p: [V, V], r: [V] };
+    if (sub >= 0x9c && sub <= 0x9f) return { p: [V, V], r: [V] };
+    if (sub === 0xa0 || sub === 0xa1) return { p: [V], r: [V] };
+    if (sub === 0xa3 || sub === 0xa4) return { p: [V], r: ['i32'] };
+    if (sub >= 0xa7 && sub <= 0xaa) return { p: [V], r: [V] };
+    if (sub >= 0xab && sub <= 0xad) return { p: [V, 'i32'], r: [V] };
+    if (sub === 0xae || sub === 0xb1) return { p: [V, V], r: [V] };
+    if (sub >= 0xb5 && sub <= 0xba) return { p: [V, V], r: [V] };
+    if (sub >= 0xbc && sub <= 0xbf) return { p: [V, V], r: [V] };
+    if (sub === 0xc0 || sub === 0xc1) return { p: [V], r: [V] };
+    if (sub === 0xc3 || sub === 0xc4) return { p: [V], r: ['i32'] };
+    if (sub >= 0xc7 && sub <= 0xca) return { p: [V], r: [V] };
+    if (sub >= 0xcb && sub <= 0xcd) return { p: [V, 'i32'], r: [V] };
+    if (sub === 0xce || sub === 0xd1 || sub === 0xd5) return { p: [V, V], r: [V] };
+    if (sub >= 0xd6 && sub <= 0xdb) return { p: [V, V], r: [V] };
+    if (sub >= 0xdc && sub <= 0xdf) return { p: [V, V], r: [V] };
+    if (sub === 0xe0 || sub === 0xe1 || sub === 0xe3) return { p: [V], r: [V] };
+    if (sub >= 0xe4 && sub <= 0xeb) return { p: [V, V], r: [V] };
+    if (sub === 0xec || sub === 0xed || sub === 0xef) return { p: [V], r: [V] };
+    if (sub >= 0xf0 && sub <= 0xf7) return { p: [V, V], r: [V] };
+    if (sub >= 0xf8 && sub <= 0xff) return { p: [V], r: [V] };
+    return null;
   }
 
   function __wasmCompileBody(bytes, bodyStart, bodyEnd, mod, meta, funcIdx, funcType) {
@@ -15354,11 +16030,10 @@ const PRELUDE_WASM: &str = r##"
     function readBlockType() {
       if (pc >= bodyEnd) throw new CompileError('missing block type');
       const b = bytes[pc];
-      if (b === 0x40 || b === 0x7f || b === 0x7e || b === 0x7d || b === 0x7c || b === 0x70 || b === 0x6f) {
+      if (b === 0x40 || b === 0x7f || b === 0x7e || b === 0x7d || b === 0x7c || b === 0x7b || b === 0x70 || b === 0x6f) {
         pc++;
         return __wasmBlockSig(b, mod);
       }
-      if (b === 0x7b) throw new CompileError('v128/SIMD is not supported');
       const x = __wasmReadS33At(bytes, pc, bodyEnd);
       pc = x.next;
       if (x.value < 0) throw new CompileError('invalid block type');
@@ -15654,6 +16329,47 @@ const PRELUDE_WASM: &str = r##"
         pushType('funcref');
         continue;
       }
+      if (op === 0xfd) {
+        const sub = ru32();
+        ins.sub = sub;
+        if (sub <= 0x0b || sub === 0x5c || sub === 0x5d || (sub >= 0x54 && sub <= 0x5b)) {
+          checkMemoryIndex(0);
+          const a = __wasmReadU32At(bytes, pc, bodyEnd);
+          const o = __wasmReadU32At(bytes, a.next, bodyEnd);
+          pc = o.next;
+          const maxAlign = __wasmSimdMemAlign(sub);
+          if (a.value > maxAlign) throw new CompileError('alignment must not be larger than natural');
+          ins.align = a.value;
+          ins.offset = o.value;
+        }
+        if (sub === 0x0c) {
+          if (pc + 16 > bodyEnd) throw new CompileError('truncated v128.const');
+          ins.value = __wasmSlice(bytes, pc, pc + 16);
+          pc += 16;
+        } else if (sub === 0x0d) {
+          if (pc + 16 > bodyEnd) throw new CompileError('truncated i8x16.shuffle');
+          const lanes = [];
+          for (let i = 0; i < 16; i++) {
+            const l = bytes[pc++];
+            if (l >= 32) throw new CompileError('invalid shuffle lane index');
+            lanes.push(l);
+          }
+          ins.lanes = lanes;
+        } else {
+          const limit = __wasmSimdLaneLimit(sub);
+          if (limit > 0) {
+            if (pc >= bodyEnd) throw new CompileError('truncated lane immediate');
+            const lane = bytes[pc++];
+            if (lane >= limit) throw new CompileError('invalid lane index');
+            ins.lane = lane;
+          }
+        }
+        const sig = __wasmSimdSig(sub);
+        if (!sig) throw new CompileError('unsupported 0xfd subopcode 0x' + sub.toString(16));
+        popList(sig.p);
+        pushList(sig.r);
+        continue;
+      }
       if (op === 0xfc) {
         const sub = ru32();
         ins.sub = sub;
@@ -15933,11 +16649,13 @@ const PRELUDE_WASM: &str = r##"
     if (type === 'f64') return Number(v);
     if (type === 'funcref' || type === 'anyfunc') return v === undefined ? null : v;
     if (type === 'externref') return v === undefined ? null : v;
+    if (type === 'v128') return (v instanceof Uint8Array && v.length === 16) ? v : new Uint8Array(16);
     return v;
   }
   function __wasmDefault(type) {
     if (type === 'i64') return typeof BigInt === 'function' ? BigInt(0) : 0;
     if (type === 'f32' || type === 'f64') return 0;
+    if (type === 'v128') return new Uint8Array(16);
     if (type === 'funcref' || type === 'anyfunc' || type === 'externref') return null;
     return 0;
   }
@@ -16026,6 +16744,225 @@ const PRELUDE_WASM: &str = r##"
       dv.setUint32(a, Number(u & BigInt(4294967295)), true);
       dv.setUint32(a + 4, Number((u >> BigInt(32)) & BigInt(4294967295)), true);
     }
+  }
+
+  function __v128Get(v, lane, bytes, signed) {
+    const o = lane * bytes;
+    if (bytes === 1) {
+      const u = v[o];
+      return signed ? ((u << 24) >> 24) : u;
+    }
+    if (bytes === 2) {
+      const u = v[o] | (v[o + 1] << 8);
+      return signed ? ((u << 16) >> 16) : u;
+    }
+    if (bytes === 4) {
+      const u = v[o] | (v[o + 1] << 8) | (v[o + 2] << 16) | (v[o + 3] << 24);
+      return signed ? u : (u >>> 0);
+    }
+    const lo = (v[o] | (v[o + 1] << 8) | (v[o + 2] << 16) | (v[o + 3] << 24)) >>> 0;
+    const hi = (v[o + 4] | (v[o + 5] << 8) | (v[o + 6] << 16) | (v[o + 7] << 24)) >>> 0;
+    const u = (BigInt(hi) << BigInt(32)) + BigInt(lo);
+    return signed ? BigInt.asIntN(64, u) : BigInt.asUintN(64, u);
+  }
+  function __v128Set(v, lane, bytes, val) {
+    const o = lane * bytes;
+    if (bytes === 8) {
+      const b = typeof val === 'bigint' ? val : __wasmToBig(val);
+      const u = BigInt.asUintN(64, b);
+      const lo = Number(u & BigInt(4294967295));
+      const hi = Number((u >> BigInt(32)) & BigInt(4294967295));
+      v[o] = lo & 255; v[o + 1] = (lo >>> 8) & 255; v[o + 2] = (lo >>> 16) & 255; v[o + 3] = (lo >>> 24) & 255;
+      v[o + 4] = hi & 255; v[o + 5] = (hi >>> 8) & 255; v[o + 6] = (hi >>> 16) & 255; v[o + 7] = (hi >>> 24) & 255;
+      return;
+    }
+    let u;
+    if (bytes === 4) u = Number(val) >>> 0;
+    else {
+      const mod = bytes === 1 ? 256 : 65536;
+      let n = Math.trunc(Number(val)) % mod;
+      if (n < 0) n += mod;
+      u = n & (mod - 1);
+    }
+    for (let i = 0; i < bytes; i++) v[o + i] = (u >>> (8 * i)) & 255;
+  }
+  function __v128GetF32(v, lane) {
+    const o = lane * 4;
+    __wasmScratch.setUint8(0, v[o]); __wasmScratch.setUint8(1, v[o + 1]);
+    __wasmScratch.setUint8(2, v[o + 2]); __wasmScratch.setUint8(3, v[o + 3]);
+    return __wasmScratch.getFloat32(0, true);
+  }
+  function __v128SetF32(v, lane, x) {
+    __wasmScratch.setFloat32(0, Math.fround(Number(x)), true);
+    const o = lane * 4;
+    v[o] = __wasmScratch.getUint8(0); v[o + 1] = __wasmScratch.getUint8(1);
+    v[o + 2] = __wasmScratch.getUint8(2); v[o + 3] = __wasmScratch.getUint8(3);
+  }
+  function __v128GetF64(v, lane) {
+    const o = lane * 8;
+    for (let i = 0; i < 8; i++) __wasmScratch.setUint8(i, v[o + i]);
+    return __wasmScratch.getFloat64(0, true);
+  }
+  function __v128SetF64(v, lane, x) {
+    __wasmScratch.setFloat64(0, Number(x), true);
+    const o = lane * 8;
+    for (let i = 0; i < 8; i++) v[o + i] = __wasmScratch.getUint8(i);
+  }
+  function __v128UnaryInt(a, bytes, fn) {
+    const out = new Uint8Array(16);
+    const n = 16 / bytes;
+    for (let i = 0; i < n; i++) __v128Set(out, i, bytes, fn(__v128Get(a, i, bytes, true)));
+    return out;
+  }
+  function __v128BinaryInt(a, b, bytes, signed, fn) {
+    const out = new Uint8Array(16);
+    const n = 16 / bytes;
+    for (let i = 0; i < n; i++) __v128Set(out, i, bytes, fn(__v128Get(a, i, bytes, signed), __v128Get(b, i, bytes, signed)));
+    return out;
+  }
+  function __v128CmpInt(a, b, bytes, rel) {
+    const out = new Uint8Array(16);
+    const n = 16 / bytes;
+    const isEq = rel === 0 || rel === 1;
+    const signed = rel < 2 ? true : (rel % 2 === 0);
+    const kind = rel < 2 ? rel : Math.floor((rel - 2) / 2);
+    for (let i = 0; i < n; i++) {
+      const x = __v128Get(a, i, bytes, signed);
+      const y = __v128Get(b, i, bytes, signed);
+      let c;
+      if (isEq) c = kind === 0 ? x === y : x !== y;
+      else if (kind === 0) c = x < y;
+      else if (kind === 1) c = x > y;
+      else if (kind === 2) c = x <= y;
+      else c = x >= y;
+      if (c) {
+        const o = i * bytes;
+        for (let j = 0; j < bytes; j++) out[o + j] = 0xff;
+      }
+    }
+    return out;
+  }
+  function __v128UnaryF(a, is64, fn) {
+    const out = new Uint8Array(16);
+    if (is64) {
+      for (let i = 0; i < 2; i++) __v128SetF64(out, i, fn(__v128GetF64(a, i)));
+    } else {
+      for (let i = 0; i < 4; i++) __v128SetF32(out, i, fn(__v128GetF32(a, i)));
+    }
+    return out;
+  }
+  function __v128BinaryF(a, b, is64, fn) {
+    const out = new Uint8Array(16);
+    if (is64) {
+      for (let i = 0; i < 2; i++) __v128SetF64(out, i, fn(__v128GetF64(a, i), __v128GetF64(b, i)));
+    } else {
+      for (let i = 0; i < 4; i++) __v128SetF32(out, i, fn(__v128GetF32(a, i), __v128GetF32(b, i)));
+    }
+    return out;
+  }
+  function __v128CmpF(a, b, is64, rel) {
+    const out = new Uint8Array(16);
+    const n = is64 ? 2 : 4;
+    const bytes = is64 ? 8 : 4;
+    for (let i = 0; i < n; i++) {
+      const x = is64 ? __v128GetF64(a, i) : __v128GetF32(a, i);
+      const y = is64 ? __v128GetF64(b, i) : __v128GetF32(b, i);
+      let c;
+      if (rel === 0) c = x === y;
+      else if (rel === 1) c = x !== y;
+      else if (rel === 2) c = x < y;
+      else if (rel === 3) c = x > y;
+      else if (rel === 4) c = x <= y;
+      else c = x >= y;
+      if (c) {
+        const o = i * bytes;
+        for (let j = 0; j < bytes; j++) out[o + j] = 0xff;
+      }
+    }
+    return out;
+  }
+  function __v128Shift(a, count, bytes, left, signed) {
+    const bits = bytes * 8;
+    const c = (Number(count) >>> 0) % bits;
+    const out = new Uint8Array(16);
+    const n = 16 / bytes;
+    for (let i = 0; i < n; i++) {
+      if (bytes === 8) {
+        const v = __v128Get(a, i, 8, true);
+        let r;
+        if (left) r = BigInt.asIntN(64, BigInt.asUintN(64, v) << BigInt(c));
+        else if (signed) r = v >> BigInt(c);
+        else r = BigInt.asUintN(64, v) >> BigInt(c);
+        __v128Set(out, i, 8, r);
+      } else {
+        let r;
+        if (left) r = __v128Get(a, i, bytes, true) << c;
+        else if (signed) r = __v128Get(a, i, bytes, true) >> c;
+        else r = __v128Get(a, i, bytes, false) >>> c;
+        __v128Set(out, i, bytes, r);
+      }
+    }
+    return out;
+  }
+  function __v128Clamp(x, bytes, signed) {
+    const bits = bytes * 8;
+    if (signed) {
+      const min = -Math.pow(2, bits - 1);
+      const max = Math.pow(2, bits - 1) - 1;
+      return Math.max(min, Math.min(max, x));
+    }
+    return Math.max(0, Math.min(Math.pow(2, bits) - 1, x));
+  }
+  function __v128Narrow(a, b, fromBytes, signed) {
+    const out = new Uint8Array(16);
+    const srcLanes = 16 / fromBytes;
+    const dstBytes = fromBytes / 2;
+    const bits = dstBytes * 8;
+    const min = signed ? -Math.pow(2, bits - 1) : 0;
+    const max = signed ? Math.pow(2, bits - 1) - 1 : Math.pow(2, bits) - 1;
+    let oi = 0;
+    const vecs = [a, b];
+    for (let vi = 0; vi < 2; vi++) {
+      for (let i = 0; i < srcLanes; i++) {
+        let x = __v128Get(vecs[vi], i, fromBytes, true);
+        if (x < min) x = min;
+        if (x > max) x = max;
+        __v128Set(out, oi++, dstBytes, x);
+      }
+    }
+    return out;
+  }
+  function __v128Extend(a, srcBytes, high, signed) {
+    const out = new Uint8Array(16);
+    const srcLanes = 16 / srcBytes;
+    const count = srcLanes / 2;
+    const start = high ? count : 0;
+    const dstBytes = srcBytes * 2;
+    for (let i = 0; i < count; i++) __v128Set(out, i, dstBytes, __v128Get(a, start + i, srcBytes, signed));
+    return out;
+  }
+  function __v128ExtMul(a, b, srcBytes, high, signed) {
+    const out = new Uint8Array(16);
+    const srcLanes = 16 / srcBytes;
+    const count = srcLanes / 2;
+    const start = high ? count : 0;
+    const dstBytes = srcBytes * 2;
+    for (let i = 0; i < count; i++) {
+      const x = __v128Get(a, start + i, srcBytes, signed);
+      const y = __v128Get(b, start + i, srcBytes, signed);
+      const p = srcBytes === 4 ? BigInt(x) * BigInt(y) : x * y;
+      __v128Set(out, i, dstBytes, p);
+    }
+    return out;
+  }
+  function __v128ExtAddPairwise(a, srcBytes, signed) {
+    const out = new Uint8Array(16);
+    const count = (16 / srcBytes) / 2;
+    for (let j = 0; j < count; j++) {
+      const x = __v128Get(a, 2 * j, srcBytes, signed) + __v128Get(a, 2 * j + 1, srcBytes, signed);
+      __v128Set(out, j, srcBytes * 2, x);
+    }
+    return out;
   }
 
   function __wasmExecFunc(state, f, locals, ctx) {
@@ -16350,6 +17287,506 @@ const PRELUDE_WASM: &str = r##"
       throw new RuntimeError('unsupported numeric opcode 0x' + op.toString(16));
     }
 
+    function simdMemAddr(offset, size) {
+      const a = (pop() >>> 0) + offset;
+      const m = __wasmMemInfo(state.memories[0]);
+      if (a < 0 || a + size > m._wasmU8.length) throw new RuntimeError('out of bounds memory access');
+      return { m: m, a: a };
+    }
+    function execSimd(ins) {
+      const sub = ins.sub;
+      if (sub >= 0x54 && sub <= 0x57) {
+        const vec = pop();
+        const nbytes = 1 << (sub - 0x54);
+        const p = simdMemAddr(ins.offset, nbytes);
+        const out = new Uint8Array(vec);
+        const off = ins.lane * nbytes;
+        for (let i = 0; i < nbytes; i++) out[off + i] = p.m._wasmU8[p.a + i];
+        push(out);
+        return;
+      }
+      if (sub >= 0x58 && sub <= 0x5b) {
+        const vec = pop();
+        const nbytes = 1 << (sub - 0x58);
+        const p = simdMemAddr(ins.offset, nbytes);
+        const off = ins.lane * nbytes;
+        for (let i = 0; i < nbytes; i++) p.m._wasmU8[p.a + i] = vec[off + i];
+        return;
+      }
+      if (sub <= 0x0a || sub === 0x5c || sub === 0x5d) {
+        let nbytes = 16;
+        if (sub === 0x01 || sub === 0x02 || sub === 0x03 || sub === 0x04 || sub === 0x05 || sub === 0x06) nbytes = 8;
+        else if (sub === 0x07) nbytes = 1;
+        else if (sub === 0x08) nbytes = 2;
+        else if (sub === 0x09 || sub === 0x5c) nbytes = 4;
+        else if (sub === 0x0a || sub === 0x5d) nbytes = 8;
+        const p = simdMemAddr(ins.offset, nbytes);
+        const u8 = p.m._wasmU8, a = p.a;
+        const out = new Uint8Array(16);
+        if (sub === 0x00) {
+          for (let i = 0; i < 16; i++) out[i] = u8[a + i];
+        } else if (sub === 0x01 || sub === 0x02) {
+          for (let i = 0; i < 8; i++) {
+            const b = u8[a + i];
+            __v128Set(out, i, 2, sub === 0x01 ? (b >= 128 ? b - 256 : b) : b);
+          }
+        } else if (sub === 0x03 || sub === 0x04) {
+          for (let i = 0; i < 4; i++) {
+            const u = u8[a + 2 * i] | (u8[a + 2 * i + 1] << 8);
+            __v128Set(out, i, 4, sub === 0x03 ? (u >= 32768 ? u - 65536 : u) : u);
+          }
+        } else if (sub === 0x05 || sub === 0x06) {
+          for (let i = 0; i < 2; i++) {
+            const o = a + 4 * i;
+            const lo = (u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16) | (u8[o + 3] << 24)) >>> 0;
+            const hi = (u8[o + 4] | (u8[o + 5] << 8) | (u8[o + 6] << 16) | (u8[o + 7] << 24)) >>> 0;
+            const u = (BigInt(hi) << BigInt(32)) + BigInt(lo);
+            __v128Set(out, i, 8, sub === 0x05 ? BigInt.asIntN(64, u) : u);
+          }
+        } else if (sub === 0x07) {
+          const b = u8[a];
+          for (let i = 0; i < 16; i++) out[i] = b;
+        } else if (sub === 0x08) {
+          const u = u8[a] | (u8[a + 1] << 8);
+          for (let i = 0; i < 8; i++) __v128Set(out, i, 2, u);
+        } else if (sub === 0x09) {
+          const u = (u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) | (u8[a + 3] << 24)) >>> 0;
+          for (let i = 0; i < 4; i++) __v128Set(out, i, 4, u);
+        } else if (sub === 0x0a) {
+          for (let i = 0; i < 8; i++) { out[i] = u8[a + i]; out[i + 8] = u8[a + i]; }
+        } else if (sub === 0x5c) {
+          for (let i = 0; i < 4; i++) out[i] = u8[a + i];
+        } else if (sub === 0x5d) {
+          for (let i = 0; i < 8; i++) out[i] = u8[a + i];
+        }
+        push(out);
+        return;
+      }
+      if (sub === 0x0b) {
+        const vec = pop();
+        const p = simdMemAddr(ins.offset, 16);
+        for (let i = 0; i < 16; i++) p.m._wasmU8[p.a + i] = vec[i];
+        return;
+      }
+      if (sub === 0x0c) { push(new Uint8Array(ins.value)); return; }
+      if (sub === 0x0d) {
+        const b = pop(), a = pop();
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) {
+          const l = ins.lanes[i];
+          out[i] = l < 16 ? a[l] : b[l - 16];
+        }
+        push(out);
+        return;
+      }
+      if (sub === 0x0e) {
+        const idx = pop(), a = pop();
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) {
+          const l = idx[i];
+          out[i] = l < 16 ? a[l] : 0;
+        }
+        push(out);
+        return;
+      }
+      if (sub >= 0x0f && sub <= 0x14) {
+        const out = new Uint8Array(16);
+        if (sub <= 0x11) {
+          const x = pop() | 0;
+          const size = sub === 0x0f ? 1 : (sub === 0x10 ? 2 : 4);
+          for (let i = 0; i < 16 / size; i++) __v128Set(out, i, size, x);
+        } else if (sub === 0x12) {
+          const x = pop();
+          __v128Set(out, 0, 8, x);
+          __v128Set(out, 1, 8, x);
+        } else if (sub === 0x13) {
+          const x = pop();
+          for (let i = 0; i < 4; i++) __v128SetF32(out, i, x);
+        } else {
+          const x = pop();
+          for (let i = 0; i < 2; i++) __v128SetF64(out, i, x);
+        }
+        push(out);
+        return;
+      }
+      if (sub === 0x15 || sub === 0x16 || sub === 0x18 || sub === 0x19 || sub === 0x1b || sub === 0x1d || sub === 0x1f || sub === 0x21) {
+        const a = pop();
+        if (sub === 0x15) push(__v128Get(a, ins.lane, 1, true));
+        else if (sub === 0x16) push(__v128Get(a, ins.lane, 1, false));
+        else if (sub === 0x18) push(__v128Get(a, ins.lane, 2, true));
+        else if (sub === 0x19) push(__v128Get(a, ins.lane, 2, false));
+        else if (sub === 0x1b) push(__v128Get(a, ins.lane, 4, true));
+        else if (sub === 0x1d) push(__v128Get(a, ins.lane, 8, true));
+        else if (sub === 0x1f) push(__v128GetF32(a, ins.lane));
+        else push(__v128GetF64(a, ins.lane));
+        return;
+      }
+      if (sub === 0x17 || sub === 0x1a || sub === 0x1c || sub === 0x1e || sub === 0x20 || sub === 0x22) {
+        const val = pop();
+        const vec = pop();
+        const out = new Uint8Array(vec);
+        if (sub === 0x17) __v128Set(out, ins.lane, 1, val | 0);
+        else if (sub === 0x1a) __v128Set(out, ins.lane, 2, val | 0);
+        else if (sub === 0x1c) __v128Set(out, ins.lane, 4, val | 0);
+        else if (sub === 0x1e) __v128Set(out, ins.lane, 8, __wasmToBig(val));
+        else if (sub === 0x20) __v128SetF32(out, ins.lane, val);
+        else __v128SetF64(out, ins.lane, val);
+        push(out);
+        return;
+      }
+      if (sub >= 0x23 && sub <= 0x40) {
+        const b = pop(), a = pop();
+        let bytes, base;
+        if (sub <= 0x2c) { bytes = 1; base = 0x23; }
+        else if (sub <= 0x36) { bytes = 2; base = 0x2d; }
+        else { bytes = 4; base = 0x37; }
+        push(__v128CmpInt(a, b, bytes, sub - base));
+        return;
+      }
+      if (sub >= 0x41 && sub <= 0x4c) {
+        const b = pop(), a = pop();
+        const is64 = sub >= 0x47;
+        push(__v128CmpF(a, b, is64, sub - (is64 ? 0x47 : 0x41)));
+        return;
+      }
+      if (sub >= 0x4d && sub <= 0x53) {
+        if (sub === 0x4d) {
+          const a = pop();
+          const out = new Uint8Array(16);
+          for (let i = 0; i < 16; i++) out[i] = (~a[i]) & 255;
+          push(out);
+        } else if (sub === 0x52) {
+          const c = pop(), b = pop(), a = pop();
+          const out = new Uint8Array(16);
+          for (let i = 0; i < 16; i++) out[i] = (a[i] & c[i]) | (b[i] & ((~c[i]) & 255));
+          push(out);
+        } else if (sub === 0x53) {
+          const a = pop();
+          let any = 0;
+          for (let i = 0; i < 16; i++) if (a[i]) { any = 1; break; }
+          push(any);
+        } else {
+          const b = pop(), a = pop();
+          const out = new Uint8Array(16);
+          for (let i = 0; i < 16; i++) {
+            if (sub === 0x4e) out[i] = a[i] & b[i];
+            else if (sub === 0x4f) out[i] = a[i] & ((~b[i]) & 255);
+            else if (sub === 0x50) out[i] = a[i] | b[i];
+            else out[i] = a[i] ^ b[i];
+          }
+          push(out);
+        }
+        return;
+      }
+      if (sub === 0x5e) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 2; i++) __v128SetF32(out, i, __v128GetF64(a, i));
+        push(out);
+        return;
+      }
+      if (sub === 0x5f) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 2; i++) __v128SetF64(out, i, __v128GetF32(a, i));
+        push(out);
+        return;
+      }
+      if (sub >= 0x60 && sub <= 0x62) {
+        const a = pop();
+        if (sub === 0x60) push(__v128UnaryInt(a, 1, function(x) { return Math.abs(x); }));
+        else if (sub === 0x61) push(__v128UnaryInt(a, 1, function(x) { return -x; }));
+        else {
+          const out = new Uint8Array(16);
+          for (let i = 0; i < 16; i++) {
+            let v = a[i], c = 0;
+            while (v) { c += v & 1; v >>>= 1; }
+            out[i] = c;
+          }
+          push(out);
+        }
+        return;
+      }
+      if (sub === 0x63 || sub === 0x83 || sub === 0xa3 || sub === 0xc3) {
+        const bytes = sub === 0x63 ? 1 : (sub === 0x83 ? 2 : (sub === 0xa3 ? 4 : 8));
+        const a = pop();
+        let all = 1;
+        const n = 16 / bytes;
+        for (let i = 0; i < n; i++) {
+          const x = __v128Get(a, i, bytes, false);
+          if (bytes === 8 ? x === BigInt(0) : x === 0) { all = 0; break; }
+        }
+        push(all);
+        return;
+      }
+      if (sub === 0x64 || sub === 0x84 || sub === 0xa4 || sub === 0xc4) {
+        const bytes = sub === 0x64 ? 1 : (sub === 0x84 ? 2 : (sub === 0xa4 ? 4 : 8));
+        const a = pop();
+        let mask = 0;
+        const n = 16 / bytes;
+        for (let i = 0; i < n; i++) {
+          if (a[i * bytes + bytes - 1] & 0x80) mask |= (1 << i);
+        }
+        push(mask);
+        return;
+      }
+      if ((sub >= 0x6b && sub <= 0x6d) || (sub >= 0x8b && sub <= 0x8d) || (sub >= 0xab && sub <= 0xad) || (sub >= 0xcb && sub <= 0xcd)) {
+        const count = pop();
+        const a = pop();
+        let bytes, r;
+        if (sub >= 0x6b && sub <= 0x6d) { bytes = 1; r = sub - 0x6b; }
+        else if (sub >= 0x8b && sub <= 0x8d) { bytes = 2; r = sub - 0x8b; }
+        else if (sub >= 0xab && sub <= 0xad) { bytes = 4; r = sub - 0xab; }
+        else { bytes = 8; r = sub - 0xcb; }
+        push(__v128Shift(a, count, bytes, r === 0, r === 1));
+        return;
+      }
+      if (sub >= 0x65 && sub <= 0x66) {
+        const b = pop(), a = pop();
+        push(__v128Narrow(a, b, 2, sub === 0x65));
+        return;
+      }
+      if (sub >= 0x67 && sub <= 0x6a) {
+        const a = pop();
+        if (sub === 0x67) push(__v128UnaryF(a, false, function(x) { return Math.ceil(x); }));
+        else if (sub === 0x68) push(__v128UnaryF(a, false, function(x) { return Math.floor(x); }));
+        else if (sub === 0x69) push(__v128UnaryF(a, false, function(x) { return Math.trunc(x); }));
+        else push(__v128UnaryF(a, false, function(x) { return __wasmNearest(x); }));
+        return;
+      }
+      if (sub === 0x74 || sub === 0x75) {
+        const a = pop();
+        push(__v128UnaryF(a, true, function(x) { return sub === 0x74 ? Math.ceil(x) : Math.floor(x); }));
+        return;
+      }
+      if (sub === 0x7a) {
+        const a = pop();
+        push(__v128UnaryF(a, true, function(x) { return Math.trunc(x); }));
+        return;
+      }
+      if (sub === 0x94) {
+        const a = pop();
+        push(__v128UnaryF(a, true, function(x) { return __wasmNearest(x); }));
+        return;
+      }
+      if (sub >= 0x7c && sub <= 0x7f) {
+        const a = pop();
+        if (sub === 0x7c) push(__v128ExtAddPairwise(a, 1, true));
+        else if (sub === 0x7d) push(__v128ExtAddPairwise(a, 1, false));
+        else if (sub === 0x7e) push(__v128ExtAddPairwise(a, 2, true));
+        else push(__v128ExtAddPairwise(a, 2, false));
+        return;
+      }
+      if (sub === 0x80 || sub === 0xa0 || sub === 0xc0) {
+        const a = pop();
+        const bytes = sub === 0x80 ? 2 : (sub === 0xa0 ? 4 : 8);
+        push(__v128UnaryInt(a, bytes, function(x) { return x < 0 ? -x : x; }));
+        return;
+      }
+      if (sub === 0x81 || sub === 0xa1 || sub === 0xc1) {
+        const a = pop();
+        const bytes = sub === 0x81 ? 2 : (sub === 0xa1 ? 4 : 8);
+        push(__v128UnaryInt(a, bytes, function(x) { return -x; }));
+        return;
+      }
+      if (sub === 0x82) {
+        const b = pop(), a = pop();
+        push(__v128BinaryInt(a, b, 2, true, function(x, y) {
+          return __v128Clamp(Math.floor((x * y + 16384) / 32768), 2, true);
+        }));
+        return;
+      }
+      if (sub >= 0x85 && sub <= 0x86) {
+        const b = pop(), a = pop();
+        push(__v128Narrow(a, b, 4, sub === 0x85));
+        return;
+      }
+      if ((sub >= 0x87 && sub <= 0x8a) || (sub >= 0xa7 && sub <= 0xaa) || (sub >= 0xc7 && sub <= 0xca)) {
+        const a = pop();
+        let srcBytes, signed, high;
+        if (sub >= 0x87 && sub <= 0x8a) { srcBytes = 1; signed = sub === 0x87 || sub === 0x88; high = sub === 0x88 || sub === 0x8a; }
+        else if (sub >= 0xa7 && sub <= 0xaa) { srcBytes = 2; signed = sub === 0xa7 || sub === 0xa8; high = sub === 0xa8 || sub === 0xaa; }
+        else { srcBytes = 4; signed = sub === 0xc7 || sub === 0xc8; high = sub === 0xc8 || sub === 0xca; }
+        push(__v128Extend(a, srcBytes, high, signed));
+        return;
+      }
+      if ((sub >= 0x9c && sub <= 0x9f) || (sub >= 0xbc && sub <= 0xbf) || (sub >= 0xdc && sub <= 0xdf)) {
+        const b = pop(), a = pop();
+        let srcBytes, signed, high;
+        if (sub >= 0x9c && sub <= 0x9f) { srcBytes = 1; signed = sub === 0x9c || sub === 0x9d; high = sub === 0x9d || sub === 0x9f; }
+        else if (sub >= 0xbc && sub <= 0xbf) { srcBytes = 2; signed = sub === 0xbc || sub === 0xbd; high = sub === 0xbd || sub === 0xbf; }
+        else { srcBytes = 4; signed = sub === 0xdc || sub === 0xdd; high = sub === 0xdd || sub === 0xdf; }
+        push(__v128ExtMul(a, b, srcBytes, high, signed));
+        return;
+      }
+      if (sub >= 0x6e && sub <= 0x9b && sub !== 0x9a) {
+        if (sub >= 0x74 && sub <= 0x75) return;
+        const b = pop(), a = pop();
+        let bytes, base;
+        if (sub >= 0x6e && sub <= 0x73) { bytes = 1; base = 0x6e; }
+        else if (sub >= 0x76 && sub <= 0x79) { bytes = 1; base = 0x76; }
+        else if (sub === 0x7b) { bytes = 1; push(__v128BinaryInt(a, b, 1, false, function(x, y) { return Math.floor((x + y + 1) / 2); })); return; }
+        else if (sub >= 0x8e && sub <= 0x93) { bytes = 2; base = 0x8e; }
+        else if (sub >= 0x95 && sub <= 0x99) { bytes = 2; base = 0x95; }
+        else if (sub === 0x9b) { bytes = 2; push(__v128BinaryInt(a, b, 2, false, function(x, y) { return Math.floor((x + y + 1) / 2); })); return; }
+        else return;
+        if (base === 0x6e) {
+          const r = sub - 0x6e; // 0 add,1 add_sat_s,2 add_sat_u,3 sub,4 sub_sat_s,5 sub_sat_u
+          if (r === 0) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return x + y; }));
+          else if (r === 1) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return __v128Clamp(x + y, 1, true); }));
+          else if (r === 2) push(__v128BinaryInt(a, b, 1, false, function(x, y) { return __v128Clamp(x + y, 1, false); }));
+          else if (r === 3) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return x - y; }));
+          else if (r === 4) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return __v128Clamp(x - y, 1, true); }));
+          else push(__v128BinaryInt(a, b, 1, false, function(x, y) { return __v128Clamp(x - y, 1, false); }));
+        } else if (base === 0x76) {
+          const r = sub - 0x76; // min_s,min_u,max_s,max_u
+          if (r === 0) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return Math.min(x, y); }));
+          else if (r === 1) push(__v128BinaryInt(a, b, 1, false, function(x, y) { return Math.min(x, y); }));
+          else if (r === 2) push(__v128BinaryInt(a, b, 1, true, function(x, y) { return Math.max(x, y); }));
+          else push(__v128BinaryInt(a, b, 1, false, function(x, y) { return Math.max(x, y); }));
+        } else if (base === 0x8e) {
+          const r = sub - 0x8e; // add, sat_s, sat_u, sub, sat_s, sat_u
+          if (r === 0) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return x + y; }));
+          else if (r === 1) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return __v128Clamp(x + y, 2, true); }));
+          else if (r === 2) push(__v128BinaryInt(a, b, 2, false, function(x, y) { return __v128Clamp(x + y, 2, false); }));
+          else if (r === 3) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return x - y; }));
+          else if (r === 4) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return __v128Clamp(x - y, 2, true); }));
+          else push(__v128BinaryInt(a, b, 2, false, function(x, y) { return __v128Clamp(x - y, 2, false); }));
+        } else if (base === 0x95) {
+          const r = sub - 0x95; // mul(0), min_s(1),min_u(2),max_s(3),max_u(4)
+          const r2 = sub === 0x95 ? 0 : (sub === 0x96 ? 1 : (sub === 0x97 ? 2 : (sub === 0x98 ? 3 : 4)));
+          if (r2 === 0) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return x * y; }));
+          else if (r2 === 1) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return Math.min(x, y); }));
+          else if (r2 === 2) push(__v128BinaryInt(a, b, 2, false, function(x, y) { return Math.min(x, y); }));
+          else if (r2 === 3) push(__v128BinaryInt(a, b, 2, true, function(x, y) { return Math.max(x, y); }));
+          else push(__v128BinaryInt(a, b, 2, false, function(x, y) { return Math.max(x, y); }));
+        }
+        return;
+      }
+      if (sub === 0xae || sub === 0xb1 || sub === 0xb5 || (sub >= 0xb6 && sub <= 0xba)) {
+        const b = pop(), a = pop();
+        if (sub === 0xae) push(__v128BinaryInt(a, b, 4, true, function(x, y) { return x + y; }));
+        else if (sub === 0xb1) push(__v128BinaryInt(a, b, 4, true, function(x, y) { return x - y; }));
+        else if (sub === 0xb5) push(__v128BinaryInt(a, b, 4, true, function(x, y) { return Math.imul(x, y); }));
+        else if (sub === 0xb6) push(__v128BinaryInt(a, b, 4, true, function(x, y) { return Math.min(x, y); }));
+        else if (sub === 0xb7) push(__v128BinaryInt(a, b, 4, false, function(x, y) { return Math.min(x, y); }));
+        else if (sub === 0xb8) push(__v128BinaryInt(a, b, 4, true, function(x, y) { return Math.max(x, y); }));
+        else if (sub === 0xb9) push(__v128BinaryInt(a, b, 4, false, function(x, y) { return Math.max(x, y); }));
+        else {
+          const out = new Uint8Array(16);
+          for (let i = 0; i < 4; i++) {
+            const x0 = __v128Get(a, 2 * i, 2, true), x1 = __v128Get(a, 2 * i + 1, 2, true);
+            const y0 = __v128Get(b, 2 * i, 2, true), y1 = __v128Get(b, 2 * i + 1, 2, true);
+            __v128Set(out, i, 4, x0 * y0 + x1 * y1);
+          }
+          push(out);
+        }
+        return;
+      }
+      if (sub === 0xce || sub === 0xd1 || sub === 0xd5) {
+        const b = pop(), a = pop();
+        if (sub === 0xce) push(__v128BinaryInt(a, b, 8, true, function(x, y) { return BigInt.asIntN(64, x + y); }));
+        else if (sub === 0xd1) push(__v128BinaryInt(a, b, 8, true, function(x, y) { return BigInt.asIntN(64, x - y); }));
+        else push(__v128BinaryInt(a, b, 8, true, function(x, y) { return BigInt.asIntN(64, x * y); }));
+        return;
+      }
+      if (sub >= 0xd6 && sub <= 0xdb) {
+        const b = pop(), a = pop();
+        const out = new Uint8Array(16);
+        const rel = sub - 0xd6;
+        for (let i = 0; i < 2; i++) {
+          const x = __v128Get(a, i, 8, true), y = __v128Get(b, i, 8, true);
+          let c;
+          if (rel === 0) c = x === y;
+          else if (rel === 1) c = x !== y;
+          else if (rel === 2) c = x < y;
+          else if (rel === 3) c = x > y;
+          else if (rel === 4) c = x <= y;
+          else c = x >= y;
+          if (c) for (let j = 0; j < 8; j++) out[i * 8 + j] = 0xff;
+        }
+        push(out);
+        return;
+      }
+      if (sub === 0xe0 || sub === 0xe1 || sub === 0xe3) {
+        const a = pop();
+        if (sub === 0xe0) push(__v128UnaryF(a, false, function(x) { return __wasmF32Abs(x); }));
+        else if (sub === 0xe1) push(__v128UnaryF(a, false, function(x) { return __wasmF32Neg(x); }));
+        else push(__v128UnaryF(a, false, function(x) { return Math.sqrt(x); }));
+        return;
+      }
+      if (sub === 0xec || sub === 0xed || sub === 0xef) {
+        const a = pop();
+        if (sub === 0xec) push(__v128UnaryF(a, true, function(x) { return __wasmF64Abs(x); }));
+        else if (sub === 0xed) push(__v128UnaryF(a, true, function(x) { return __wasmF64Neg(x); }));
+        else push(__v128UnaryF(a, true, function(x) { return Math.sqrt(x); }));
+        return;
+      }
+      if (sub >= 0xe4 && sub <= 0xeb) {
+        const b = pop(), a = pop();
+        const r = sub - 0xe4;
+        let fn;
+        if (r === 0) fn = function(x, y) { return x + y; };
+        else if (r === 1) fn = function(x, y) { return x - y; };
+        else if (r === 2) fn = function(x, y) { return x * y; };
+        else if (r === 3) fn = function(x, y) { return x / y; };
+        else if (r === 4) fn = function(x, y) { return __wasmFMin(x, y); };
+        else if (r === 5) fn = function(x, y) { return __wasmFMax(x, y); };
+        else if (r === 6) fn = function(x, y) { return y < x ? y : x; };
+        else fn = function(x, y) { return x < y ? y : x; };
+        push(__v128BinaryF(a, b, false, fn));
+        return;
+      }
+      if (sub >= 0xf0 && sub <= 0xf7) {
+        const b = pop(), a = pop();
+        const r = sub - 0xf0;
+        let fn;
+        if (r === 0) fn = function(x, y) { return x + y; };
+        else if (r === 1) fn = function(x, y) { return x - y; };
+        else if (r === 2) fn = function(x, y) { return x * y; };
+        else if (r === 3) fn = function(x, y) { return x / y; };
+        else if (r === 4) fn = function(x, y) { return __wasmFMin(x, y); };
+        else if (r === 5) fn = function(x, y) { return __wasmFMax(x, y); };
+        else if (r === 6) fn = function(x, y) { return y < x ? y : x; };
+        else fn = function(x, y) { return x < y ? y : x; };
+        push(__v128BinaryF(a, b, true, fn));
+        return;
+      }
+      if (sub === 0xf8 || sub === 0xf9) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        const signed = sub === 0xf8;
+        for (let i = 0; i < 4; i++) __v128Set(out, i, 4, __wasmTruncSatI32(__v128GetF32(a, i), signed));
+        push(out);
+        return;
+      }
+      if (sub === 0xfa || sub === 0xfb) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        const signed = sub === 0xfa;
+        for (let i = 0; i < 4; i++) __v128SetF32(out, i, __v128Get(a, i, 4, signed));
+        push(out);
+        return;
+      }
+      if (sub === 0xfc || sub === 0xfd) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        const signed = sub === 0xfc;
+        for (let i = 0; i < 2; i++) __v128Set(out, i, 4, __wasmTruncSatI32(__v128GetF64(a, i), signed));
+        push(out);
+        return;
+      }
+      if (sub === 0xfe || sub === 0xff) {
+        const a = pop();
+        const out = new Uint8Array(16);
+        const signed = sub === 0xfe;
+        for (let i = 0; i < 2; i++) __v128SetF64(out, i, __v128Get(a, i, 4, signed));
+        push(out);
+        return;
+      }
+      throw new RuntimeError('unsupported SIMD subopcode 0x' + sub.toString(16));
+    }
+
     while (pc < n) {
       if (ctx.fuel <= 0) throw new RuntimeError('execution fuel exhausted');
       ctx.fuel--;
@@ -16357,6 +17794,7 @@ const PRELUDE_WASM: &str = r##"
       const op = ins.op;
 
       if (op >= 0x45 && op <= 0xc4) { execNumeric(ins); pc++; continue; }
+      if (op === 0xfd) { execSimd(ins); pc++; continue; }
 
       if (op === 0x00) throw new RuntimeError('unreachable executed');
       if (op === 0x01) { pc++; continue; }
@@ -16432,7 +17870,18 @@ const PRELUDE_WASM: &str = r##"
         const nparams = expected.params.length;
         const args = new Array(nparams);
         for (let i = nparams - 1; i >= 0; i--) args[i] = pop();
-        let ret = fn.apply(null, args);
+        let ret;
+        if (fn._wasmInternal) {
+          ret = fn._wasmInternal(args);
+        } else {
+          if (expected.params.indexOf('v128') >= 0 || expected.results.indexOf('v128') >= 0) {
+            throw new RuntimeError('indirect call type mismatch');
+          }
+          ret = fn.apply(null, args);
+          const nres0 = expected.results.length;
+          if (nres0 === 1) ret = __wasmCoerce(expected.results[0], ret);
+          else if (nres0 === 0) ret = undefined;
+        }
         const nres = expected.results.length;
         if (!fn._wasmSig) {
           if (nres === 1) ret = __wasmCoerce(expected.results[0], ret);
@@ -16714,6 +18163,9 @@ const PRELUDE_WASM: &str = r##"
     if (!ctx) throw new RuntimeError('no active wasm execution context');
     if (f.importedFunc) {
       if (ctx.depth >= 32) throw new RuntimeError('call stack exhausted');
+      if (f.type.params.indexOf('v128') >= 0 || f.type.results.indexOf('v128') >= 0) {
+        throw new TypeError('type incompatibility when transforming from/to JS');
+      }
       ctx.depth++;
       try {
         const n = f.type.params.length;
@@ -16828,6 +18280,7 @@ const PRELUDE_WASM: &str = r##"
   class Table {
     constructor(descriptor) {
       const d = descriptor || {};
+      if (d.element === undefined || d.element === null) throw new TypeError("WebAssembly.Table(): Descriptor property 'element' must be a WebAssembly reference type");
       const initial = Math.floor(Number(d.initial === undefined ? 0 : d.initial));
       if (!isFinite(initial) || initial < 0) throw new RangeError('invalid table initial size');
       let maximum = null;
@@ -16835,7 +18288,7 @@ const PRELUDE_WASM: &str = r##"
         maximum = Math.floor(Number(d.maximum));
         if (!isFinite(maximum) || maximum < initial) throw new RangeError('invalid table maximum size');
       }
-      const element = d.element === undefined ? 'anyfunc' : String(d.element);
+      const element = String(d.element);
       if (element !== 'anyfunc' && element !== 'funcref' && element !== 'externref') throw new TypeError('invalid table element type');
       this._element = element;
       this._type = element === 'externref' ? 'externref' : 'funcref';
@@ -16878,7 +18331,9 @@ const PRELUDE_WASM: &str = r##"
       let d = descriptor;
       if (typeof descriptor === 'string') d = { value: descriptor, mutable: false };
       d = d || {};
-      const type = String(d.value || d.type || 'i32');
+      if (d.value === undefined && d.type === undefined) throw new TypeError("WebAssembly.Global(): Descriptor property 'value' must be a WebAssembly type");
+      const type = String(d.value !== undefined ? d.value : d.type);
+      if (type === 'v128') throw new TypeError("A global of type 'v128' cannot be created in JavaScript");
       if (['i32', 'i64', 'f32', 'f64', 'externref', 'anyfunc', 'funcref'].indexOf(type) < 0) throw new TypeError('invalid global value type');
       this._type = type;
       this._mutable = !!d.mutable;
@@ -16976,11 +18431,17 @@ const PRELUDE_WASM: &str = r##"
         (function(idx) {
           const f = funcs[idx];
           const wrapper = function() {
+            if (f.type.params.indexOf('v128') >= 0 || f.type.results.indexOf('v128') >= 0) {
+              throw new TypeError('type incompatibility when transforming from/to JS');
+            }
             const args = Array.prototype.slice.call(arguments);
             return __wasmInvoke(state, idx, args);
           };
           wrapper._wasmSig = __wasmSigString(f.type);
           wrapper._wasmType = f.type;
+          wrapper._wasmInternal = function(args) {
+            return __wasmCallWithCtx(state, idx, args);
+          };
           state.funcWrappers.push(wrapper);
         })(i);
       }
@@ -24828,6 +26289,143 @@ mod tests {
     }
 
     #[test]
+    fn boa_webaudio_offline_pcm_graph_rendering() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><body><div id=\"out\">0</div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        let setup = r##"
+            window.__r = {};
+            const c1 = new OfflineAudioContext(1, 8, 8000);
+            const o1 = c1.createOscillator();
+            o1.frequency.value = 1000;
+            const g1 = c1.createGain();
+            g1.gain.value = 0.5;
+            o1.connect(g1); g1.connect(c1.destination); o1.start(0);
+
+            const c2 = new OfflineAudioContext(2, 8, 8000);
+            const b2 = c2.createBuffer(2, 8, 8000);
+            for (let i = 0; i < 8; i++) { b2.getChannelData(0)[i] = 0.5; b2.getChannelData(1)[i] = -0.25; }
+            const bs2 = c2.createBufferSource(); bs2.buffer = b2;
+            const pan2 = c2.createStereoPanner(); pan2.pan.value = -1;
+            bs2.connect(pan2); pan2.connect(c2.destination); bs2.start(0);
+
+            const c3 = new OfflineAudioContext(2, 4, 8000);
+            const cs3 = c3.createConstantSource(); cs3.offset.value = 1;
+            const pan3 = c3.createStereoPanner(); pan3.pan.value = 0;
+            cs3.connect(pan3); pan3.connect(c3.destination); cs3.start(0);
+
+            const c4 = new OfflineAudioContext(2, 4, 8000);
+            const b4 = c4.createBuffer(2, 4, 8000);
+            for (let i = 0; i < 4; i++) { b4.getChannelData(0)[i] = 1; b4.getChannelData(1)[i] = 0.5; }
+            const bs4 = c4.createBufferSource(); bs4.buffer = b4;
+            const sp4 = c4.createChannelSplitter(2);
+            const mg4 = c4.createChannelMerger(2);
+            bs4.connect(sp4);
+            sp4.connect(mg4, 0, 1);
+            sp4.connect(mg4, 1, 0);
+            mg4.connect(c4.destination);
+            bs4.start(0);
+
+            const c5 = new OfflineAudioContext(1, 64, 8000);
+            const cs5 = c5.createConstantSource(); cs5.offset.value = 1;
+            const lp5 = c5.createBiquadFilter(); lp5.type = 'lowpass'; lp5.frequency.value = 1000; lp5.Q.value = 0.707;
+            const hp5 = c5.createBiquadFilter(); hp5.type = 'highpass'; hp5.frequency.value = 1000; hp5.Q.value = 0.707;
+            const g5 = c5.createGain(); g5.gain.value = 0.5;
+            cs5.connect(lp5); lp5.connect(g5);
+            cs5.connect(hp5); hp5.connect(g5);
+            g5.connect(c5.destination); cs5.start(0);
+
+            const c6 = new OfflineAudioContext(1, 8, 8000);
+            const cs6 = c6.createConstantSource(); cs6.offset.value = 1;
+            const d6 = c6.createDelay(0.01); d6.delayTime.value = 2 / 8000;
+            cs6.connect(d6); d6.connect(c6.destination); cs6.start(0);
+
+            const c7 = new OfflineAudioContext(1, 2, 8000);
+            const cs7 = c7.createConstantSource(); cs7.offset.value = 0.5;
+            const ws7 = c7.createWaveShaper(); ws7.curve = new Float32Array([0, 1]);
+            cs7.connect(ws7); ws7.connect(c7.destination); cs7.start(0);
+
+            const c8 = new OfflineAudioContext(1, 2, 8000);
+            const cs8 = c8.createConstantSource(); cs8.offset.value = 0.5;
+            const comp8 = c8.createDynamicsCompressor();
+            comp8.threshold.value = -20; comp8.ratio.value = 4;
+            cs8.connect(comp8); comp8.connect(c8.destination); cs8.start(0);
+
+            const c9 = new OfflineAudioContext(1, 4, 8000);
+            const cs9 = c9.createConstantSource(); cs9.offset.value = 0.5;
+            const an9 = c9.createAnalyser(); an9.fftSize = 32;
+            cs9.connect(an9); an9.connect(c9.destination); cs9.start(0);
+
+            const wob = new AudioBuffer({ numberOfChannels: 1, length: 4, sampleRate: 8000 });
+            wob.getChannelData(0)[0] = 0.5;
+            wob.getChannelData(0)[1] = -0.5;
+            wob.getChannelData(0)[2] = 0.25;
+            wob.getChannelData(0)[3] = 0;
+            window.__r.wav = wob.toWav();
+
+            const ctxs = [c1, c2, c3, c4, c5, c6, c7, c8, c9];
+            window.__r.ctxs = ctxs;
+            window.__r.an9 = an9;
+            Promise.all(ctxs.map(c => c.startRendering())).then(function(bufs) {
+              window.__r.bufs = bufs;
+              window.__r.done = true;
+            });
+            'scheduled';
+        "##;
+        let out = run_modern_script(doc.clone(), "https://example.test/", &mut host, setup).unwrap();
+        assert_eq!(out, "scheduled");
+        assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+        let checks = r##"
+            const R = window.__r;
+            const bufs = R.bufs;
+            const res = [];
+            let oscOk = true;
+            const ch1 = bufs[0].getChannelData(0);
+            for (let i = 0; i < 8; i++) {
+              const exp = Math.sin(2 * Math.PI * 1000 * i / 8000) * 0.5;
+              if (Math.abs(ch1[i] - exp) > 1e-5) oscOk = false;
+            }
+            res.push(oscOk);
+            let panStereoOk = true;
+            for (let i = 0; i < 8; i++) {
+              if (Math.abs(bufs[1].getChannelData(0)[i] - 0.25) > 1e-5) panStereoOk = false;
+              if (Math.abs(bufs[1].getChannelData(1)[i]) > 1e-5) panStereoOk = false;
+            }
+            res.push(panStereoOk);
+            res.push(Math.abs(bufs[2].getChannelData(0)[0] - Math.SQRT1_2) < 1e-5 &&
+                     Math.abs(bufs[2].getChannelData(1)[0] - Math.SQRT1_2) < 1e-5);
+            res.push(Math.abs(bufs[3].getChannelData(0)[0] - 0.5) < 1e-5 &&
+                     Math.abs(bufs[3].getChannelData(1)[0] - 1) < 1e-5);
+            res.push(Math.abs(bufs[4].getChannelData(0)[63] - 0.5) < 0.02);
+            const d = bufs[5].getChannelData(0);
+            res.push(Math.abs(d[0]) < 1e-6 && Math.abs(d[1]) < 1e-6 && Math.abs(d[2] - 1) < 1e-6 && Math.abs(d[7] - 1) < 1e-6);
+            res.push(Math.abs(bufs[6].getChannelData(0)[0] - 0.75) < 1e-5);
+            const compVal = bufs[7].getChannelData(0)[0];
+            res.push(compVal > 0.13 && compVal < 0.17 && R.ctxs[7]._nodes.length >= 1);
+            const an = R.an9;
+            const fd = new Float32Array(4); an.getFloatTimeDomainData(fd);
+            const bd = new Uint8Array(4); an.getByteTimeDomainData(bd);
+            res.push(Math.abs(fd[0] - 0.5) < 1e-5 && Math.abs(fd[3] - 0.5) < 1e-5 && bd[0] === 192 && bd[3] === 192);
+            const dv = new DataView(R.wav);
+            let header = '';
+            for (let i = 0; i < 4; i++) header += String.fromCharCode(dv.getUint8(i));
+            for (let i = 8; i < 12; i++) header += String.fromCharCode(dv.getUint8(i));
+            res.push(header === 'RIFFWAVE' && dv.getUint32(4, true) === 44 &&
+                     dv.getUint16(22, true) === 1 && dv.getUint32(24, true) === 8000 &&
+                     dv.getUint32(40, true) === 8 &&
+                     dv.getInt16(44, true) === 16384 && dv.getInt16(46, true) === -16384 &&
+                     dv.getInt16(48, true) === 8192);
+            res.push(bufs[0].sampleRate === 8000 && bufs[0].length === 8 &&
+                     R.ctxs[0].state === 'closed' && Math.abs(R.ctxs[0].currentTime - 8 / 8000) < 1e-6);
+            res.join('|');
+        "##;
+        let out = run_modern_script(doc.clone(), "https://example.test/", &mut host, checks).unwrap();
+        assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+        assert_eq!(out, "true|true|true|true|true|true|true|true|true|true|true");
+    }
+
+    #[test]
     fn boa_webrtc_offer_states_datachannel_media() {
         let doc = Rc::new(RefCell::new(Document::parse(
             "<html><body><div id=\"out\">0</div></body></html>",
@@ -24998,6 +26596,109 @@ mod tests {
             "\"empty\":\"TypeError\"",
         ] {
             assert!(media.contains(expected), "missing {expected} in {media}");
+        }
+    }
+
+    #[test]
+    fn boa_webrtc_datachannel_buffered_queue_ice_restart_and_candidate_attrs() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><body><div id=\"out\">0</div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        let src = r##"
+            function __flush(n) {
+              if (!n) return Promise.resolve();
+              return Promise.resolve().then(() => __flush(n - 1));
+            }
+            window.__rtc2 = {};
+            const pc = new RTCPeerConnection();
+            let gatherChanges = 0;
+            pc.onicegatheringstatechange = () => { gatherChanges++; };
+            const dc = pc.createDataChannel('q');
+            let opened = false, closeEv = 0, closingEv = 0, low = 0;
+            const msgs = [];
+            dc.onopen = () => { opened = true; };
+            dc.onclosing = () => { closingEv++; };
+            dc.onclose = () => { closeEv++; };
+            dc.onbufferedamountlow = () => { low++; };
+            dc.onmessage = ev => {
+              msgs.push(typeof ev.data === 'string' ? ev.data : ('bytes:' + ev.data.byteLength + ':' + ev.data[0]));
+            };
+            dc.bufferedAmountLowThreshold = 5;
+            const c = new RTCIceCandidate({
+              candidate: 'candidate:7 1 UDP 123 203.0.113.9 5000 typ srflx raddr 10.0.0.1 rport 6000 tcptype tcp ufrag abcd',
+              sdpMid: '0', sdpMLineIndex: 0
+            });
+            window.__rtc2.cand = [c.foundation, c.component, c.protocol, c.address, c.port, c.type,
+              c.relatedAddress, c.relatedPort, c.tcpType, c.usernameFragment].join(':');
+            pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => __flush(8)).then(() => {
+              window.__rtc2.gather1 = pc.iceGatheringState;
+              const before = gatherChanges;
+              pc.restartIce();
+              window.__rtc2.restartState0 = pc.iceGatheringState;
+              return __flush(10).then(() => {
+                window.__rtc2.restartAfter = pc.iceGatheringState;
+                window.__rtc2.restartEvents = gatherChanges - before;
+              });
+            }).then(() => __flush(2)).then(() => {
+              window.__rtc2.opened = opened;
+              dc.send('héllo');
+              dc.send(new Uint8Array([7, 8, 9]));
+              window.__rtc2.bufferedBefore = dc.bufferedAmount;
+              window.__rtc2.msgsBefore = msgs.length;
+              return __flush(6);
+            }).then(() => {
+              window.__rtc2.msgs = msgs.join('|');
+              window.__rtc2.bufferedAfter = dc.bufferedAmount;
+              window.__rtc2.low1 = low;
+              dc.send('last');
+              dc.close();
+              window.__rtc2.stateClosing = dc.readyState;
+              window.__rtc2.closingEv = closingEv;
+              let bad = 'none';
+              try { dc.send('x'); } catch (e) { bad = e.name; }
+              window.__rtc2.badSend = bad;
+              return __flush(8);
+            }).then(() => {
+              window.__rtc2.stateClosed = dc.readyState;
+              window.__rtc2.closeEv = closeEv;
+              window.__rtc2.msgs2 = msgs.join('|');
+              window.__rtc2.bufferedFinal = dc.bufferedAmount;
+              const dc2 = pc.createDataChannel('t');
+              return __flush(2).then(() => {
+                let badType = 'none';
+                try { dc2.send({}); } catch (e) { badType = e.name; }
+                window.__rtc2.badType = badType;
+              });
+            });
+            JSON.stringify(window.__rtc2);
+        "##;
+        let out = run_modern_script(doc.clone(), "https://example.test/", &mut host, src).unwrap();
+        assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+        assert!(out.contains("7:rtp:udp:203.0.113.9:5000:srflx:10.0.0.1:6000:tcp:abcd"), "out={out}");
+        let rtc = run_modern_script(doc.clone(), "https://example.test/", &mut host, "JSON.stringify(window.__rtc2)").unwrap();
+        for expected in [
+            "\"cand\":\"7:rtp:udp:203.0.113.9:5000:srflx:10.0.0.1:6000:tcp:abcd\"",
+            "\"gather1\":\"complete\"",
+            "\"restartState0\":\"new\"",
+            "\"restartAfter\":\"complete\"",
+            "\"restartEvents\":3",
+            "\"opened\":true",
+            "\"bufferedBefore\":9",
+            "\"msgsBefore\":0",
+            "\"msgs\":\"héllo|bytes:3:7\"",
+            "\"bufferedAfter\":0",
+            "\"low1\":1",
+            "\"stateClosing\":\"closing\"",
+            "\"closingEv\":1",
+            "\"badSend\":\"InvalidStateError\"",
+            "\"stateClosed\":\"closed\"",
+            "\"closeEv\":1",
+            "\"msgs2\":\"héllo|bytes:3:7|last\"",
+            "\"bufferedFinal\":0",
+            "\"badType\":\"TypeError\"",
+        ] {
+            assert!(rtc.contains(expected), "missing {expected} in {rtc}");
         }
     }
 
@@ -28130,6 +29831,59 @@ mod tests {
         assert_eq!(
             out,
             "true|true|true|5|6|6|10|true|true|1.5|TypeError|65,68|65,68|122,122|2|true|6|function|11|true|21|8|true|2|3|-1|RuntimeError:true|RuntimeError:true"
+        );
+    }
+
+
+    #[test]
+    fn boa_wasm_simd_v128_lanes_memory_arith_float_conv_and_js_edges() {
+        let (doc, mut host) = wasm_page();
+        let out = wasm_eval(&doc, &mut host, r##"
+            const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,76,13,96,4,127,127,127,127,1,127,96,2,127,127,1,127,96,1,125,1,125,96,1,124,1,124,96,2,126,126,1,126,96,0,1,127,96,3,127,127,127,1,127,96,1,127,1,127,96,1,125,1,127,96,1,124,1,127,96,2,127,127,3,127,127,127,96,1,123,1,123,96,2,126,126,1,127,3,17,16,0,1,1,1,2,3,4,5,6,7,8,9,1,10,12,11,5,3,1,0,1,7,156,1,17,4,108,97,110,101,0,0,7,105,56,97,114,105,116,104,0,1,8,105,49,54,97,114,105,116,104,0,2,8,105,51,50,97,114,105,116,104,0,3,6,102,51,50,111,112,115,0,4,6,102,54,52,111,112,115,0,5,6,105,54,52,111,112,115,0,6,7,115,104,117,102,102,108,101,0,7,6,109,101,109,111,112,115,0,8,7,108,97,110,101,109,101,109,0,9,6,99,111,110,118,51,50,0,10,6,99,111,110,118,54,52,0,11,6,101,120,116,111,112,115,0,12,4,99,109,112,115,0,13,6,105,54,52,99,109,112,0,14,5,118,101,99,105,100,0,15,6,109,101,109,111,114,121,2,0,10,154,14,16,158,1,2,3,123,1,127,32,0,253,17,33,4,32,4,32,1,253,28,1,33,4,32,4,32,2,253,28,2,33,4,32,4,32,3,253,28,3,33,4,32,0,253,17,33,5,32,4,32,5,253,174,1,33,6,65,0,33,7,32,6,253,27,0,32,7,106,33,7,32,6,253,27,1,32,7,106,33,7,32,6,253,27,2,32,7,106,33,7,32,6,253,27,3,32,7,106,33,7,32,6,32,5,253,181,1,33,6,32,6,253,27,1,32,7,106,33,7,32,4,32,5,253,177,1,33,6,32,6,253,27,2,32,7,106,33,7,32,4,253,163,1,32,7,106,33,7,32,4,253,164,1,32,7,106,33,7,32,7,11,126,2,2,123,1,127,32,0,253,15,33,2,32,1,253,15,33,3,65,0,33,4,32,2,32,3,253,110,253,22,0,32,4,106,33,4,32,2,32,3,253,113,253,22,1,32,4,106,33,4,32,2,32,3,253,111,253,21,2,32,4,106,33,4,32,2,32,3,253,121,253,22,3,32,4,106,33,4,32,2,32,3,253,118,253,21,4,32,4,106,33,4,32,2,32,3,253,123,253,22,5,32,4,106,33,4,32,2,253,100,32,4,106,33,4,32,2,253,99,32,4,106,33,4,32,4,11,164,1,2,2,123,1,127,32,0,253,16,33,2,32,1,253,16,33,3,65,0,33,4,32,2,32,3,253,142,1,253,25,0,32,4,106,33,4,32,2,32,3,253,145,1,253,24,1,32,4,106,33,4,32,2,32,3,253,149,1,253,24,2,32,4,106,33,4,32,2,32,3,253,150,1,253,24,3,32,4,106,33,4,32,2,32,3,253,153,1,253,25,4,32,4,106,33,4,32,2,32,3,253,143,1,253,24,5,32,4,106,33,4,32,2,32,3,253,147,1,253,25,6,32,4,106,33,4,32,2,32,3,253,155,1,253,25,7,32,4,106,33,4,32,2,253,132,1,32,4,106,33,4,32,2,253,131,1,32,4,106,33,4,32,4,11,135,2,2,2,123,1,127,32,0,253,17,33,2,32,1,253,17,33,3,65,0,33,4,32,2,32,3,253,174,1,253,27,0,32,4,106,33,4,32,2,32,3,253,177,1,253,27,1,32,4,106,33,4,32,2,32,3,253,181,1,253,27,2,32,4,106,33,4,32,2,32,3,253,182,1,253,27,3,32,4,106,33,4,32,2,32,3,253,185,1,253,27,3,32,4,106,33,4,32,2,32,3,253,186,1,253,27,1,32,4,106,33,4,32,2,32,1,253,171,1,253,27,0,32,4,106,33,4,32,2,32,1,253,172,1,253,27,1,32,4,106,33,4,32,2,32,1,253,173,1,253,27,2,32,4,106,33,4,32,2,32,3,253,78,253,27,0,32,4,106,33,4,32,2,32,3,253,79,253,27,0,32,4,106,33,4,32,2,32,3,253,80,253,27,0,32,4,106,33,4,32,2,32,3,253,81,253,27,0,32,4,106,33,4,32,2,253,77,253,27,1,32,4,106,33,4,32,2,32,3,32,2,253,82,253,27,2,32,4,106,33,4,32,2,253,163,1,32,4,106,33,4,32,2,253,164,1,32,4,106,33,4,32,4,11,115,1,3,123,32,0,253,19,33,1,253,12,0,0,128,63,0,0,0,64,0,0,64,64,0,0,128,64,33,2,32,1,32,2,253,228,1,33,3,253,12,0,0,0,64,0,0,0,64,0,0,0,64,0,0,0,64,33,2,32,3,32,2,253,230,1,33,3,32,3,253,227,1,33,3,253,12,0,0,160,64,0,0,160,64,0,0,160,64,0,0,160,64,33,2,32,3,32,2,253,232,1,33,2,32,3,253,31,2,32,2,253,31,3,146,11,80,1,3,123,32,0,253,20,33,1,253,12,0,0,0,0,0,0,240,63,0,0,0,0,0,0,0,64,33,2,32,1,32,2,253,240,1,33,3,253,12,0,0,0,0,0,0,224,63,0,0,0,0,0,0,208,63,33,2,32,3,32,2,253,242,1,33,3,32,3,253,239,1,33,3,32,3,253,33,1,11,37,1,3,123,32,0,253,18,33,2,32,1,253,18,33,3,32,2,32,3,253,206,1,253,29,1,32,2,32,3,253,213,1,253,29,0,124,11,184,1,2,3,123,1,127,253,12,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,33,0,253,12,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,33,1,65,0,33,3,32,0,32,1,253,13,15,14,13,12,16,17,18,19,31,30,29,28,20,21,22,23,33,2,32,2,253,27,0,32,3,106,33,3,32,2,253,27,1,32,3,106,33,3,32,2,253,27,2,32,3,106,33,3,32,2,253,27,3,32,3,106,33,3,253,12,15,14,1,0,16,17,255,4,8,9,10,11,12,13,20,3,33,1,32,0,32,1,253,14,33,2,32,2,253,27,0,32,3,106,33,3,32,2,253,27,1,32,3,106,33,3,32,2,253,27,2,32,3,106,33,3,32,2,253,27,3,32,3,106,33,3,32,3,11,178,1,2,2,123,1,127,32,1,253,17,33,3,32,3,32,2,253,28,1,33,3,32,0,32,3,253,11,4,0,65,0,33,5,32,0,253,0,4,0,253,27,1,32,5,106,33,5,32,0,253,7,0,0,253,27,0,32,5,106,33,5,32,0,253,8,1,0,253,27,0,32,5,106,33,5,32,0,253,9,2,0,253,27,0,32,5,106,33,5,32,0,253,10,3,0,253,29,1,167,32,5,106,33,5,32,0,253,92,2,0,253,27,0,32,5,106,33,5,32,0,253,93,3,0,253,29,0,167,32,5,106,33,5,32,0,253,1,3,0,253,27,0,32,5,106,33,5,32,0,253,3,3,0,253,27,0,32,5,106,33,5,32,0,253,5,3,0,253,29,0,167,32,5,106,33,5,32,5,11,125,2,2,123,1,127,32,0,253,17,33,1,65,0,32,1,253,11,4,0,65,0,253,17,33,2,65,0,32,2,253,84,0,0,3,33,2,65,4,32,2,253,85,1,0,2,33,2,65,0,32,2,253,86,2,0,1,33,2,65,4,32,2,253,86,2,0,3,33,2,65,16,32,2,253,90,2,0,1,65,0,33,3,32,2,253,27,0,32,3,106,33,3,32,2,253,27,1,32,3,106,33,3,32,2,253,27,3,32,3,106,33,3,65,16,45,0,0,32,3,106,33,3,32,3,11,26,1,2,123,32,0,253,19,33,1,32,1,253,248,1,33,2,32,2,253,250,1,253,31,2,168,11,18,1,2,123,32,0,253,20,33,1,32,1,253,252,1,253,27,1,11,191,1,2,3,123,1,127,32,0,253,15,33,2,32,1,253,15,33,3,65,0,33,5,32,2,253,135,1,253,24,0,32,5,106,33,5,32,2,253,138,1,253,25,7,32,5,106,33,5,32,2,253,167,1,253,27,1,32,5,106,33,5,32,2,32,3,253,101,253,21,8,32,5,106,33,5,32,2,32,3,253,134,1,253,25,4,32,5,106,33,5,32,2,32,3,253,156,1,253,24,0,32,5,106,33,5,32,2,32,3,253,191,1,253,27,3,32,5,106,33,5,32,2,253,124,253,24,0,32,5,106,33,5,32,2,253,127,253,27,0,32,5,106,33,5,32,2,253,199,1,253,29,0,167,32,5,106,33,5,32,2,32,3,253,220,1,253,29,0,167,32,5,106,33,5,32,2,32,3,253,130,1,253,24,0,32,5,106,33,5,32,5,11,54,1,5,123,32,0,253,15,33,2,32,1,253,15,33,3,32,0,253,17,33,4,32,1,253,17,33,5,32,2,32,3,253,38,253,100,32,4,32,5,253,55,253,164,1,32,4,32,5,253,59,253,164,1,11,72,2,2,123,1,127,32,0,253,18,33,2,32,1,253,18,33,3,65,0,33,4,32,2,32,3,253,214,1,253,29,0,80,32,4,106,33,4,32,2,32,3,253,216,1,253,29,1,80,32,4,106,33,4,32,2,32,3,253,219,1,253,29,0,80,32,4,106,33,4,32,4,11,4,0,32,0,11]);
+            const mod = new WebAssembly.Module(bytes);
+            const inst = new WebAssembly.Instance(mod);
+            const e = inst.exports;
+            const out = [];
+            out.push(WebAssembly.validate(bytes));
+            out.push(e.lane(3, -2, 5, 7));
+            out.push(e.i8arith(200, 100));
+            out.push(e.i16arith(40000, 30000));
+            out.push(e.i32arith(1234567, -3));
+            out.push(Math.abs(e.f32ops(1.5) - 6.316624641418457) < 1e-6);
+            out.push(Math.abs(e.f64ops(2.25) - 1.0307764064044151) < 1e-12);
+            out.push(e.i64ops(BigInt(1234567890123), BigInt(-12345)).toString());
+            out.push(e.shuffle());
+            out.push(e.memops(4, 0x12345678, -2));
+            out.push(e.lanemem(0x12345678));
+            out.push(e.conv32(-3.7));
+            out.push(e.conv64(-2.9));
+            out.push(e.extops(-5, 3));
+            const mv = e.cmps(5, 7);
+            out.push(Array.isArray(mv) + ':' + mv.join(','));
+            out.push(e.i64cmp(BigInt(5), BigInt(7)));
+            let vecErr = 'none';
+            try { e.vecid(1); } catch (err) { vecErr = err.name + ':' + (err instanceof TypeError); }
+            out.push(vecErr);
+            const imp = new Uint8Array([0,97,115,109,1,0,0,0,1,9,2,96,1,123,1,123,96,0,0,2,9,1,3,101,110,118,1,102,0,0,3,2,1,1,7,6,1,2,103,111,0,1,10,25,1,23,0,253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,16,0,26,11]);
+            const impInst = new WebAssembly.Instance(new WebAssembly.Module(imp), { env: { f: function(x) { return x; } } });
+            let impErr = 'none';
+            try { impInst.exports.go(); } catch (err) { impErr = err.name + ':' + (err instanceof TypeError); }
+            out.push(impErr);
+            function ctorErr(fn) {
+              try { fn(); return 'none'; }
+              catch (err) { return err.name; }
+            }
+            out.push(ctorErr(() => new WebAssembly.Global({}, 1)));
+            out.push(ctorErr(() => new WebAssembly.Global({ value: 'v128' })));
+            out.push(ctorErr(() => new WebAssembly.Table({ initial: 1 })));
+            out.push(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,5,3,1,0,1,7,5,1,1,102,0,0,10,25,1,23,0,253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,253,27,4,11])));
+            out.push(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,5,3,1,0,1,7,5,1,1,102,0,0,10,13,1,11,0,32,0,253,0,5,0,26,65,0,11])));
+            out.push(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,5,1,1,102,0,0,10,22,1,20,0,253,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,11])));
+            out.join('|');
+        "##);
+        assert_eq!(
+            out,
+            "true|33|66018|48952|-539308220|true|true|-15239506035690657|1683846773|709678646|-1670861464|-3|-2|-875644143|true:65535,0,0|2|TypeError:true|TypeError:true|TypeError|TypeError|TypeError|false|false|false"
         );
     }
 

@@ -104,6 +104,8 @@ struct Style {
     display_table: bool,
     display_table_row: bool,
     display_table_cell: bool,
+    display_table_row_group: bool,
+    display_table_caption: bool,
     grid_columns: String,
     grid_rows: String,
     grid_auto_rows: String,
@@ -306,6 +308,8 @@ impl Style {
             display_table: false,
             display_table_row: false,
             display_table_cell: false,
+            display_table_row_group: false,
+            display_table_caption: false,
             grid_columns: String::new(),
             grid_rows: String::new(),
             grid_auto_rows: String::new(),
@@ -486,6 +490,8 @@ impl Style {
             display_table: false,
             display_table_row: false,
             display_table_cell: false,
+            display_table_row_group: false,
+            display_table_caption: false,
             grid_columns: String::new(),
             grid_rows: String::new(),
             grid_auto_rows: String::new(),
@@ -625,6 +631,12 @@ impl Style {
             "pre" => {
                 s.white_space = "pre".into();
                 s.nowrap = true;
+            }
+            "slot" => {
+                // UA default for slots is `display: contents`: the slot box is
+                // transparent and its assigned/fallback nodes participate in
+                // the parent formatting context (including flex/grid/table).
+                s.display_contents = true;
             }
             "h1" => {
                 s.font_size = parent.font_size.max(30.0);
@@ -1787,6 +1799,11 @@ impl Style {
                 self.display_table = matches!(d, "table" | "inline-table");
                 self.display_table_row = d == "table-row";
                 self.display_table_cell = d == "table-cell";
+                self.display_table_row_group = matches!(
+                    d,
+                    "table-row-group" | "table-header-group" | "table-footer-group"
+                );
+                self.display_table_caption = d == "table-caption";
                 if self.display_table || self.display_contents {
                     self.display_flex = false;
                 }
@@ -7683,7 +7700,12 @@ fn assigned_slots_in_root(doc: &Document, root_id: usize, target: usize) -> Vec<
         if depth > 128 {
             return;
         }
-        if doc.tag(id) == Some("slot") && doc.slot_assigned_nodes(id).iter().any(|&n| n == target) {
+        if doc.tag(id) == Some("slot")
+            && doc
+                .slot_flattened_assigned_nodes(id)
+                .iter()
+                .any(|&n| n == target)
+        {
             out.push(id);
             return;
         }
@@ -8604,25 +8626,24 @@ fn rule_selector_matches(
             let remaining = compound_without_pseudo(&rule.selector[last], |p| {
                 matches!(p, Pseudo::Slotted(_))
             });
-            let remaining_constrained = remaining.tag.is_some()
-                || remaining.id.is_some()
-                || !remaining.classes.is_empty()
-                || !remaining.attrs.is_empty()
-                || !remaining.pseudos.is_empty();
-            if remaining_constrained {
-                let target_ok = match_compound_ctx(doc, id, &remaining, &ctx);
-                let slot_ok = remaining.tag.as_deref() == Some("slot")
-                    && slots
-                        .iter()
-                        .any(|&s| match_compound_ctx(doc, s, &remaining, &ctx));
-                if !target_ok && !slot_ok {
-                    return false;
-                }
-            }
             if !args.iter().any(|c| match_compound_ctx(doc, id, c, &ctx)) {
                 return false;
             }
-            return match_from_sel(doc, id, &rule.selector, &rule.combinators, last, &ctx);
+            // The compound containing `::slotted()` describes the slot in the
+            // shadow tree, not the light DOM node. Ancestor compounds must
+            // therefore be resolved from the slot's position in the shadow
+            // tree rather than from the slotted node's light DOM parent.
+            return slots.iter().any(|&slot| {
+                match_compound_ctx(doc, slot, &remaining, &ctx)
+                    && match_from_sel(
+                        doc,
+                        slot,
+                        &rule.selector,
+                        &rule.combinators,
+                        last,
+                        &ctx,
+                    )
+            });
         }
         if compound_has_host(&rule.selector[last]) {
             let Some(h) = host else { return false };
@@ -9453,6 +9474,8 @@ fn computed_pseudo_style(
     pst.display_table = false;
     pst.display_table_row = false;
     pst.display_table_cell = false;
+    pst.display_table_row_group = false;
+    pst.display_table_caption = false;
     pst.display_contents = false;
     pst.display_block = false;
     pst.position = "static".into();
@@ -9700,19 +9723,122 @@ fn element_render_children(doc: &Document, id: usize) -> Vec<usize> {
     doc.rendered_children(id)
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits = 0u32;
+    let mut padding = 0usize;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Decodes CSS carried in a `data:text/css,...` URL (used by `<link
+/// rel="stylesheet">` elements that the shell does not fetch over HTTP).
+fn data_url_css(href: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let rest = &trimmed[5..];
+    let (meta, payload) = rest.split_once(',')?;
+    let lower = meta.to_ascii_lowercase();
+    let mut parts = lower.split(';');
+    let mime = parts.next().unwrap_or("").trim();
+    if !mime.is_empty() && mime != "text/css" {
+        return None;
+    }
+    let base64 = parts.any(|p| p.trim() == "base64");
+    let bytes = if base64 {
+        decode_base64_bytes(payload)?
+    } else {
+        decode_percent_bytes(payload)
+    };
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Collects top-level document stylesheets and per-shadow-root stylesheets.
 /// Rules from a shadow root are kept separate so they can be scoped to that
-/// shadow tree rather than leaking into the light DOM.
+/// shadow tree rather than leaking into the light DOM. Both inline `<style>`
+/// elements and data-URL `<link rel="stylesheet">` elements are supported,
+/// including when they live inside a shadow tree.
 fn collect_stylesheets(doc: &Document) -> (String, Vec<(usize, String)>) {
     let mut doc_css = String::new();
     let mut shadow_order: Vec<usize> = Vec::new();
     let mut shadow_map: HashMap<usize, String> = HashMap::new();
     for node in &doc.nodes {
         let id = node.id;
-        if doc.tag(id) != Some("style") {
-            continue;
-        }
-        let css = doc.text_content(id);
+        let css = match doc.tag(id) {
+            Some("style") => doc.text_content(id),
+            Some("link") => {
+                let rel = doc.attr(id, "rel").unwrap_or("");
+                if !rel
+                    .split_whitespace()
+                    .any(|r| r.eq_ignore_ascii_case("stylesheet"))
+                {
+                    continue;
+                }
+                let media = doc.attr(id, "media").unwrap_or("").to_ascii_lowercase();
+                if media.contains("print") && !media.contains("screen") {
+                    continue;
+                }
+                let Some(href) = doc.attr(id, "href") else { continue };
+                let Some(css) = data_url_css(href) else { continue };
+                css
+            }
+            _ => continue,
+        };
         if css.trim().is_empty() {
             continue;
         }
@@ -10547,12 +10673,16 @@ pub fn layout_with_css_sized(
     css_src.push_str(extra_css);
     let mut rule_list: Vec<CssRule> = Vec::new();
     let mut order = 0usize;
-    let keyframes = parse_keyframes(&css_src);
-    let font_faces = parse_font_faces(&css_src);
+    let mut keyframes = parse_keyframes(&css_src);
+    let mut font_faces = parse_font_faces(&css_src);
     let media_env = FeatureEnv::media(width, height);
     let parse_ctx = ParseCtx::default();
     parse_css_with_ctx(&css_src, &mut rule_list, &mut order, &media_env, &parse_ctx);
     for (root_id, shadow_css) in &shadow_styles {
+        for (name, frames) in parse_keyframes(shadow_css) {
+            keyframes.entry(name).or_insert(frames);
+        }
+        font_faces.extend(parse_font_faces(shadow_css));
         let mut ctx = parse_ctx.clone();
         ctx.shadow_root = Some(*root_id);
         ctx.parent = None;
@@ -10810,8 +10940,12 @@ fn collect_fixed_roots_body(
             return;
         }
         if tag == "slot" {
+            let st = computed_style(doc, id, parent, css, tag);
+            if st.display_none {
+                return;
+            }
             for c in element_render_children(doc, id) {
-                collect_fixed_roots_inner(doc, c, parent, css, out, depth + 1, active);
+                collect_fixed_roots_inner(doc, c, &st, css, out, depth + 1, active);
             }
             return;
         }
@@ -17842,11 +17976,13 @@ fn collect_table_rows(
             collect_table_rows(doc, &kids, &cst, css, out_rows, out_captions, depth + 1);
             continue;
         }
-        if tag == "caption" {
+        if tag == "caption" || cst.display_table_caption {
             out_captions.push(c);
         } else if tag == "tr" || cst.display_table_row {
             out_rows.push(c);
-        } else if matches!(tag.as_str(), "thead" | "tbody" | "tfoot") {
+        } else if matches!(tag.as_str(), "thead" | "tbody" | "tfoot")
+            || cst.display_table_row_group
+        {
             let kids = element_render_children(doc, c);
             collect_table_rows(doc, &kids, &cst, css, out_rows, out_captions, depth + 1);
         }
@@ -21806,6 +21942,173 @@ mod tests {
         );
         let inner_light = doc.query_selector(inner, "b").unwrap() as u32;
         assert_eq!(slotted.dom_id, inner_light);
+    }
+
+    #[test]
+    fn shadow_reprojection_flattens_nested_slots_and_slotted_styles() {
+        let doc = Document::parse(
+            "<body><x-outer id=\"outer\">\
+             <template shadowrootmode=\"open\">\
+               <x-inner id=\"inner\">\
+                 <template shadowrootmode=\"open\">\
+                   <style>\
+                     :host { background-color: #224466; }\
+                     ::slotted(span) { color: #aa00aa; }\
+                     .slot-wrap slot::slotted(span) { font-weight: bold; }\
+                     span::slotted(span) { color: #ff0000; }\
+                   </style>\
+                   <div class=\"slot-wrap\"><slot name=\"inner\"></slot></div>\
+                 </template>\
+                 <slot name=\"outer\" slot=\"inner\"></slot>\
+               </x-inner>\
+             </template>\
+             <span slot=\"outer\">ProjectedText</span>\
+             </x-outer>\
+             <x-fb>\
+               <template shadowrootmode=\"open\">\
+                 <style>::slotted(span) { color: #aa00aa; }</style>\
+                 <slot><span>FallbackSpan</span></slot>\
+               </template>\
+             </x-fb></body>",
+        );
+        let scene = layout(&doc, 400.0);
+        let projected = text_box(&scene, "ProjectedText");
+        match &projected.kind {
+            BoxKind::Text { color, bold, .. } => {
+                assert_eq!(color, "#aa00aa", "re-projected ::slotted style");
+                assert!(*bold, ".slot-wrap slot::slotted(span) should match the slot in the shadow tree");
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        let projected_count = scene
+            .boxes
+            .iter()
+            .filter(|b| matches!(&b.kind, BoxKind::Text { text, .. } if text == "ProjectedText"))
+            .count();
+        assert_eq!(projected_count, 1, "re-projected node must render once");
+        let outer = doc.query_selector(doc.root, "#outer").unwrap();
+        let outer_root = doc.shadow_root_id(outer).unwrap();
+        let inner = doc.query_selector(outer_root, "#inner").unwrap();
+        let inner_box = scene
+            .boxes
+            .iter()
+            .find(|b| b.dom_id == inner as u32)
+            .expect("inner host box");
+        match &inner_box.kind {
+            BoxKind::Block { bg, .. } => assert_eq!(bg.as_deref(), Some("#224466")),
+            other => panic!("expected inner host block, got {other:?}"),
+        }
+        // Fallback content is not assigned and must not match ::slotted().
+        let fallback = text_box(&scene, "FallbackSpan");
+        assert!(
+            matches!(&fallback.kind, BoxKind::Text { color, .. } if color == "#1f2328"),
+            "fallback must keep the inherited color: {:?}",
+            fallback.kind
+        );
+    }
+
+    #[test]
+    fn shadow_slot_is_display_contents_in_flex_and_tables() {
+        let doc = Document::parse(
+            "<style>\
+             .item { width: 50px; height: 20px; background-color: #112233; }\
+             </style><body>\
+             <x-flex>\
+               <template shadowrootmode=\"open\">\
+                 <style>.flex { display: flex; gap: 10px; }</style>\
+                 <div class=\"flex\"><slot></slot></div>\
+               </template>\
+               <div class=\"item\">FA</div>\
+               <div class=\"item\">FB</div>\
+             </x-flex>\
+             <x-table>\
+               <template shadowrootmode=\"open\">\
+                 <div style=\"display: table; width: 300px\">\
+                   <div style=\"display: table-row-group\"><slot name=\"rows\"></slot></div>\
+                 </div>\
+               </template>\
+               <div slot=\"rows\" style=\"display: table-row\">\
+                 <div style=\"display: table-cell; height: 30px\">TA</div>\
+                 <div style=\"display: table-cell; height: 30px\">TB</div>\
+               </div>\
+             </x-table>\
+             <div style=\"display: table; width: 300px\">\
+               <div style=\"display: table-caption\">CapText</div>\
+               <div style=\"display: table-header-group\">\
+                 <div style=\"display: table-row\">\
+                   <div style=\"display: table-cell; height: 20px\">GA</div>\
+                   <div style=\"display: table-cell; height: 20px\">GB</div>\
+                 </div>\
+               </div>\
+             </div>\
+             </body>",
+        );
+        let scene = layout(&doc, 400.0);
+        let fa = text_box(&scene, "FA");
+        let fb = text_box(&scene, "FB");
+        assert!((fa.y - fb.y).abs() < 0.1, "slot children must be flex items: fa={fa:?} fb={fb:?}");
+        assert!(fb.x > fa.x + 40.0, "flex slot children should sit side by side: fa={fa:?} fb={fb:?}");
+        let ta = text_box(&scene, "TA");
+        let tb = text_box(&scene, "TB");
+        assert!((ta.y - tb.y).abs() < 0.1, "table slot cells share row: ta={ta:?} tb={tb:?}");
+        assert!(tb.x > ta.x + 50.0, "table slot cells should be columns: ta={ta:?} tb={tb:?}");
+        let ga = text_box(&scene, "GA");
+        let gb = text_box(&scene, "GB");
+        let cap = text_box(&scene, "CapText");
+        assert!((ga.y - gb.y).abs() < 0.1, "CSS table row group cells: ga={ga:?} gb={gb:?}");
+        assert!(gb.x > ga.x + 50.0, "CSS table row group columns: ga={ga:?} gb={gb:?}");
+        assert!(cap.y < ga.y, "CSS table caption should precede rows: cap={cap:?} ga={ga:?}");
+    }
+
+    #[test]
+    fn shadow_root_data_stylesheet_and_keyframes_are_scoped() {
+        let doc = Document::parse(
+            "<body>\
+             <link rel=\"stylesheet\" href=\"data:text/css;base64,cHtmb250LXdlaWdodDpib2xkfQ==\">\
+             <x-h id=\"h\">\
+               <template shadowrootmode=\"open\">\
+                 <link rel=\"stylesheet\" href=\"data:text/css,%3Ahost%7Bbackground-color%3A%23123456%3B%7D%20p%7Bcolor%3A%2300aa00%3B%7D\">\
+                 <style>@keyframes shadowPulse { from { opacity: 0; } to { opacity: 1; } } p { animation: shadowPulse 1s linear; }</style>\
+                 <p>ShadowDataStyled</p>\
+               </template>\
+             </x-h>\
+             <p>LightDataStyled</p>\
+             </body>",
+        );
+        let scene = layout_with_css(&doc, 400.0, "div { color: #ff00ff; }");
+        let shadow_p = text_box(&scene, "ShadowDataStyled");
+        match &shadow_p.kind {
+            BoxKind::Text { color, .. } => assert_eq!(color, "#00aa00", "shadow data stylesheet applies inside shadow"),
+            other => panic!("expected text, got {other:?}"),
+        }
+        assert!(shadow_p.animation.is_some(), "shadow @keyframes animation should emit descriptor");
+        let light_p = text_box(&scene, "LightDataStyled");
+        match &light_p.kind {
+            BoxKind::Text { color, bold, .. } => {
+                assert_eq!(color, "#1f2328");
+                assert!(*bold, "document data stylesheet should apply in light DOM");
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        let host = doc.query_selector(doc.root, "#h").unwrap();
+        let host_box = scene.boxes.iter().find(|b| b.dom_id == host as u32).expect("host box");
+        match &host_box.kind {
+            BoxKind::Block { bg, .. } => assert_eq!(bg.as_deref(), Some("#123456")),
+            other => panic!("expected host block, got {other:?}"),
+        }
+
+        let doc2 = Document::parse(
+            "<body><div id=\"host\"><template shadowrootmode=\"open\"><p>ShadowIsolated</p></template></div><p>LightExternal</p></body>",
+        );
+        let scene2 = layout_with_css(&doc2, 400.0, "p { color: #ff0000; }");
+        match &text_box(&scene2, "ShadowIsolated").kind {
+            BoxKind::Text { color, .. } => assert_eq!(color, "#1f2328", "external CSS must not leak into shadow trees"),
+            other => panic!("expected text, got {other:?}"),
+        }
+        match &text_box(&scene2, "LightExternal").kind {
+            BoxKind::Text { color, .. } => assert_eq!(color, "#ff0000"),
+            other => panic!("expected text, got {other:?}"),
+        }
     }
 
     #[test]

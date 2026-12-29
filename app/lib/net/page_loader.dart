@@ -30,6 +30,8 @@ import 'http3/http3_route_manager.dart'
         Http3RouteManager,
         defaultHttp3RouteClientFactory;
 import 'content_encoding.dart';
+import 'dns.dart';
+import 'doh.dart';
 import 'integrity.dart';
 import 'net_config.dart';
 import 'protocol_capabilities.dart';
@@ -1938,6 +1940,41 @@ class PageLoader {
   /// process environment (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`)
   /// is used.
   static ProxyConfig? proxyOverride;
+
+  /// Optional secure DNS (DoH/DoT) configuration override. When null the
+  /// environment (`DOH_URL`/`DOT_HOST`, see [SecureDnsConfig]) is consulted by
+  /// [resolveDns]/[configuredDnsResolver]. Existing HTTP/HTTP2/HTTP3 request
+  /// routing is unchanged unless callers use the resolver hooks.
+  static SecureDnsConfig? secureDnsOverride;
+
+  /// Optional custom resolver override used by [resolveDns]. When set it takes
+  /// precedence over [secureDnsOverride] and the system resolver.
+  static DnsResolver? dnsResolver;
+
+  /// Resolver selected from [dnsResolver], then [secureDnsOverride] (or the
+  /// environment secure DNS config), or null for the system default.
+  static DnsResolver? get configuredDnsResolver {
+    final override = dnsResolver;
+    if (override != null) return override;
+    final config = secureDnsOverride ?? SecureDnsConfig.fromEnvironment();
+    return createSecureDnsResolver(config);
+  }
+
+  /// Resolves [host] using the configured resolver hook, falling back to the
+  /// system resolver. Pure hook; callers must opt in (HTTP client resolution
+  /// still uses Dart's platform resolver by default).
+  static Future<List<InternetAddress>> resolveDns(String host) async {
+    final override = dnsResolver;
+    if (override != null) return override.lookup(host);
+    final config = secureDnsOverride ?? SecureDnsConfig.fromEnvironment();
+    final resolver = createSecureDnsResolver(config);
+    if (resolver == null) return const SystemDnsResolver().lookup(host);
+    try {
+      return await resolver.lookup(host);
+    } finally {
+      resolver.close();
+    }
+  }
 
   /// Hosts explicitly allowed to present untrusted/self-signed TLS
   /// certificates. Hosts are matched case-insensitively (optional `:port` or

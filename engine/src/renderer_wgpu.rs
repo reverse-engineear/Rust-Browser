@@ -9,11 +9,15 @@
 //!   (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`,
 //!   `plus-lighter`). `overlay` is composited through an offscreen scratch
 //!   layer because it is not expressible with fixed-function blending.
-//! * Per-box CSS color filters (`grayscale`, `sepia`, `saturate`, `invert`,
-//!   `brightness`, `contrast`, `opacity`, composable in declaration order)
-//!   via a per-vertex 3x4 color matrix, gradient `mask-image` alpha
-//!   (linear/radial two-stop approximation) in the fragment shaders, and
-//!   `clip-path` `inset()`/`circle()` via the clip stack.
+//! * Per-box CSS filters (`grayscale`, `sepia`, `saturate`, `invert`,
+//!   `brightness`, `contrast`, `opacity`, `hue-rotate`, composable in
+//!   declaration order) via a per-vertex 3x4 color matrix, approximate
+//!   `blur()` (expanded SDF edge softening plus a 3x3 image kernel) and
+//!   `drop-shadow()` (offset silhouette quads behind the box), `mask-image`
+//!   alpha gradients (linear/radial/conic with up to four stops) and `url()`
+//!   image masks sampled from the existing texture cache (rect/image
+//!   pipelines), and `clip-path` `inset()`/`circle()`/`ellipse()`/`polygon()`
+//!   (up to 16 polygon vertices) via the clip stack.
 //! * Clip stack (`ClipRect` with optional rounded corners, scissor AABB plus
 //!   exact inverse-transformed SDF mask, up to [`MAX_CLIPS`] nested clips).
 //! * 2D affine transforms (`PushTransform`/`PopLayer`), including rotation,
@@ -30,10 +34,18 @@
 //! * Text: optional `text_engine` integration (`set_font_database` /
 //!   `load_system_fonts`) matches scene `font-family`/`bold`/`italic` against
 //!   multi-face family/weight/style metadata (with family-list and cross-family
-//!   fallback), shapes text with rustybuzz + unicode-bidi, rasterizes glyphs
-//!   with fontdue into a bounded alpha glyph atlas uploaded as an RGBA texture,
-//!   and draws glyph quads through the texture pipeline. Without a configured
-//!   font database, text boxes paint their background only.
+//!   fallback), shapes text with rustybuzz + unicode-bidi, performs per-glyph
+//!   fallback across configured faces, rasterizes outline glyphs with fontdue
+//!   into a bounded alpha glyph atlas and CBDT/CBLC color bitmap glyphs (e.g.
+//!   Noto Color Emoji) into a separate RGBA atlas, and draws glyph quads
+//!   through the texture pipeline. Without a configured font database, text
+//!   boxes paint their background only.
+//!
+//! Known approximations/remaining gaps: blur uses edge softening/small image
+//! kernel rather than a full offscreen Gaussian layer; drop-shadow uses the
+//! box silhouette; gradient masks cap at four stops; url() masks apply to
+//! rect/image quads; SVG/triangle blur and isolated group opacity /
+//! backdrop-filter layers are not yet implemented.
 //! * Per-frame batched vertex/index buffers + dynamic uniform batches keyed by
 //!   clip state, pipeline/blend pipeline cache, bounded vertex/index/texture
 //!   caps, resize recreation, device-loss recovery that preserves texture
@@ -81,9 +93,9 @@ pub const MAX_TEXTURE_DIM: u32 = 16_384;
 pub const MAX_TEXTURE_CPU_BYTES: usize = 64 * 1024 * 1024;
 
 /// Dynamic uniform stride: must be a multiple of 256 (min uniform offset
-/// alignment) and at least the 544-byte `Globals` uniform block.
-const UNIFORM_STRIDE: u64 = 768;
-const UNIFORM_SIZE: u64 = 544;
+/// alignment) and at least the 1824-byte `Globals` uniform block.
+const UNIFORM_STRIDE: u64 = 2048;
+const UNIFORM_SIZE: u64 = 1824;
 
 const ZERO4: [f32; 4] = [0.0; 4];
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -224,6 +236,9 @@ struct ClipData {
     trans: vec4<f32>,
     rect: vec4<f32>,
     radii: vec4<f32>,
+    shape: vec4<f32>,
+    shape2: vec4<f32>,
+    poly: array<vec4<f32>, 8>,
 };
 struct Globals {
     viewport: vec4<f32>,
@@ -247,6 +262,8 @@ struct VertexInput {
     @location(11) filter2: vec4<f32>,
     @location(12) mask: vec4<f32>,
     @location(13) mask_uv: vec2<f32>,
+    @location(14) mask_pos: vec4<f32>,
+    @location(15) mask_stops: vec4<f32>,
 };
 struct VertexOutput {
     @builtin(position) clip_pos: vec4<f32>,
@@ -263,6 +280,8 @@ struct VertexOutput {
     @location(10) filter2: vec4<f32>,
     @location(11) mask: vec4<f32>,
     @location(12) mask_uv: vec2<f32>,
+    @location(13) mask_pos: vec4<f32>,
+    @location(14) mask_stops: vec4<f32>,
 };
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
@@ -283,6 +302,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.filter2 = in.filter2;
     out.mask = in.mask;
     out.mask_uv = in.mask_uv;
+    out.mask_pos = in.mask_pos;
+    out.mask_stops = in.mask_stops;
     return out;
 }
 fn filtered_rgb(in: VertexOutput, rgb: vec3<f32>) -> vec3<f32> {
@@ -291,21 +312,67 @@ fn filtered_rgb(in: VertexOutput, rgb: vec3<f32>) -> vec3<f32> {
     let b = dot(in.filter2.xyz, rgb) + in.filter2.w;
     return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
 }
-fn mask_alpha(in: VertexOutput) -> f32 {
-    let kind = in.mask.x;
-    if (kind < 0.5) {
+fn mask_pos_at(in: VertexOutput, i: u32) -> f32 {
+    if (i == 0u) { return in.mask_pos.x; }
+    if (i == 1u) { return in.mask_pos.y; }
+    if (i == 2u) { return in.mask_pos.z; }
+    return in.mask_pos.w;
+}
+fn mask_stop_at(in: VertexOutput, i: u32) -> f32 {
+    if (i == 0u) { return in.mask_stops.x; }
+    if (i == 1u) { return in.mask_stops.y; }
+    if (i == 2u) { return in.mask_stops.z; }
+    return in.mask_stops.w;
+}
+fn sample_mask_stops(in: VertexOutput, t: f32) -> f32 {
+    let count = u32(in.mask.z);
+    if (count == 0u) {
         return 1.0;
     }
+    if (count == 1u) {
+        return in.mask_stops.x;
+    }
+    let tt = clamp(t, 0.0, 1.0);
+    var prev_p = mask_pos_at(in, 0u);
+    var prev_a = mask_stop_at(in, 0u);
+    if (tt <= prev_p) {
+        return prev_a;
+    }
+    for (var i = 1u; i < 4u; i = i + 1u) {
+        if (i >= count) {
+            break;
+        }
+        let p = mask_pos_at(in, i);
+        let a = mask_stop_at(in, i);
+        if (tt <= p || i + 1u >= count) {
+            let span = max(p - prev_p, 0.0001);
+            let f = clamp((tt - prev_p) / span, 0.0, 1.0);
+            return mix(prev_a, a, f);
+        }
+        prev_p = p;
+        prev_a = a;
+    }
+    return prev_a;
+}
+fn mask_alpha(in: VertexOutput) -> f32 {
+    let kind = in.mask.x;
+    if (kind < 0.5 || kind > 3.5) {
+        return 1.0;
+    }
+    let d = in.mask_uv - vec2<f32>(0.5, 0.5);
     var t = 0.0;
     if (kind < 1.5) {
         let ang = in.mask.y;
         let dir = vec2<f32>(sin(ang), -cos(ang));
-        t = clamp(dot(in.mask_uv - vec2<f32>(0.5, 0.5), dir) + 0.5, 0.0, 1.0);
+        t = clamp(dot(d, dir) + 0.5, 0.0, 1.0);
+    } else if (kind < 2.5) {
+        t = clamp(length(d * 2.0), 0.0, 1.0);
     } else {
-        let d = (in.mask_uv - vec2<f32>(0.5, 0.5)) * 2.0;
-        t = clamp(length(d), 0.0, 1.0);
+        let ang = atan2(d.x, -d.y);
+        let shifted = ang - in.mask.y;
+        t = fract(shifted / 6.28318530718);
     }
-    return clamp(mix(in.mask.z, in.mask.w, t), 0.0, 1.0);
+    return clamp(sample_mask_stops(in, t), 0.0, 1.0);
 }
 fn sd_round_box(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
     var r = radii.x;
@@ -318,6 +385,49 @@ fn sd_round_box(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
     let q = abs(p) - half_size + vec2<f32>(rr, rr);
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
 }
+fn clip_poly_point(c: ClipData, i: u32) -> vec2<f32> {
+    let pair = i / 2u;
+    var v = vec4<f32>(0.0);
+    if (pair == 0u) { v = c.poly[0]; }
+    else if (pair == 1u) { v = c.poly[1]; }
+    else if (pair == 2u) { v = c.poly[2]; }
+    else if (pair == 3u) { v = c.poly[3]; }
+    else if (pair == 4u) { v = c.poly[4]; }
+    else if (pair == 5u) { v = c.poly[5]; }
+    else if (pair == 6u) { v = c.poly[6]; }
+    else { v = c.poly[7]; }
+    if ((i % 2u) == 0u) {
+        return v.xy;
+    }
+    return v.zw;
+}
+fn clip_polygon_mask(p: vec2<f32>, c: ClipData) -> f32 {
+    let n = u32(c.shape.y);
+    if (n < 3u) {
+        return 1.0;
+    }
+    var inside = false;
+    var min_d2 = 1e20;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = clip_poly_point(c, i);
+        let b = clip_poly_point(c, (i + 1u) % n);
+        if ((a.y > p.y) != (b.y > p.y)) {
+            let xcross = (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x;
+            if (p.x < xcross) {
+                inside = !inside;
+            }
+        }
+        let ab = b - a;
+        let denom = max(dot(ab, ab), 1e-9);
+        let h = clamp(dot(p - a, ab) / denom, 0.0, 1.0);
+        let q = a + ab * h;
+        let diff = p - q;
+        min_d2 = min(min_d2, dot(diff, diff));
+    }
+    let dist = sqrt(min_d2);
+    let d = select(dist, -dist, inside);
+    return clamp(0.5 - d, 0.0, 1.0);
+}
 fn clip_mask(frag_pos: vec2<f32>) -> f32 {
     var mask = 1.0;
     let n = min(globals.clip_count.x, 8u);
@@ -327,20 +437,31 @@ fn clip_mask(frag_pos: vec2<f32>) -> f32 {
             c.inv.x * frag_pos.x + c.inv.z * frag_pos.y + c.trans.x,
             c.inv.y * frag_pos.x + c.inv.w * frag_pos.y + c.trans.y
         );
-        let half = c.rect.xy * 0.5;
-        let d = sd_round_box(lp - half, half, c.radii);
-        mask = mask * clamp(0.5 - d, 0.0, 1.0);
+        let kind = c.shape.x;
+        if (kind > 1.5) {
+            mask = mask * clip_polygon_mask(lp, c);
+        } else if (kind > 0.5) {
+            let center = c.shape.yz;
+            let r = vec2<f32>(max(c.shape.w, 1e-5), max(c.shape2.x, 1e-5));
+            let q = (lp - center) / r;
+            let d = (length(q) - 1.0) * min(r.x, r.y);
+            mask = mask * clamp(0.5 - d, 0.0, 1.0);
+        } else {
+            let half = c.rect.xy * 0.5;
+            let d = sd_round_box(lp - half, half, c.radii);
+            mask = mask * clamp(0.5 - d, 0.0, 1.0);
+        }
     }
     return mask;
 }
-"#;
-
-const WGSL_RECT_FS: &str = r#"
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn shade_rect(in: VertexOutput, mask_a: f32) -> vec4<f32> {
     let half = in.size * 0.5;
     let d = sd_round_box(in.local - half, half, in.radii);
-    let shape_a = clamp(0.5 - d, 0.0, 1.0);
+    let blur = max(in.params.z, 0.0);
+    var shape_a = clamp(0.5 - d, 0.0, 1.0);
+    if (blur > 0.01) {
+        shape_a = clamp((blur - d) / max(2.0 * blur, 0.0001), 0.0, 1.0);
+    }
     let kind = in.params.x;
     var fill = in.color;
     if (kind > 0.5 && kind < 1.5) {
@@ -355,7 +476,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var final_a = 0.0;
     var final_rgb = vec3<f32>(0.0);
     if (bw > 0.001) {
-        let inner = clamp(-d - bw + 0.5, 0.0, 1.0);
+        var inner = clamp(-d - bw + 0.5, 0.0, 1.0);
+        if (blur > 0.01) {
+            inner = clamp((blur - (d + bw)) / max(2.0 * blur, 0.0001), 0.0, 1.0);
+        }
         let ring = max(shape_a - inner, 0.0);
         let fa = fill.a * inner * shape_a;
         let ba = in.border.a * ring;
@@ -366,9 +490,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         final_a = fill.a * shape_a;
         final_rgb = fill.rgb;
     }
-    let a = final_a * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let a = final_a * clip_mask(in.clip_pos.xy) * mask_a;
     let rgb = filtered_rgb(in, final_rgb);
     return vec4<f32>(rgb * a, a);
+}
+"#;
+
+const WGSL_RECT_FS: &str = r#"
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return shade_rect(in, mask_alpha(in));
+}
+"#;
+
+const WGSL_RECT_MASK_FS: &str = r#"
+@group(1) @binding(0) var mask_tex: texture_2d<f32>;
+@group(1) @binding(1) var mask_samp: sampler;
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let m = textureSample(mask_tex, mask_samp, in.mask_uv).a;
+    return shade_rect(in, clamp(m, 0.0, 1.0));
 }
 "#;
 
@@ -394,6 +535,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
+const WGSL_IMAGE_SAMPLE: &str = r#"
+fn sample_blurred(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    if (blur <= 0.01) {
+        return textureSample(tex, samp, uv);
+    }
+    let dims = vec2<f32>(textureDimensions(tex, 0));
+    let step = blur * 0.75 / max(dims, vec2<f32>(1.0, 1.0));
+    var acc = textureSample(tex, samp, uv) * 4.0;
+    acc += textureSample(tex, samp, uv + vec2<f32>(step.x, 0.0)) * 2.0;
+    acc += textureSample(tex, samp, uv - vec2<f32>(step.x, 0.0)) * 2.0;
+    acc += textureSample(tex, samp, uv + vec2<f32>(0.0, step.y)) * 2.0;
+    acc += textureSample(tex, samp, uv - vec2<f32>(0.0, step.y)) * 2.0;
+    acc += textureSample(tex, samp, uv + step) * 1.0;
+    acc += textureSample(tex, samp, uv - step) * 1.0;
+    acc += textureSample(tex, samp, uv + vec2<f32>(step.x, -step.y)) * 1.0;
+    acc += textureSample(tex, samp, uv + vec2<f32>(-step.x, step.y)) * 1.0;
+    return acc / 16.0;
+}
+"#;
+
 const WGSL_IMAGE_FS: &str = r#"
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
@@ -401,9 +562,35 @@ const WGSL_IMAGE_FS: &str = r#"
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let half = in.size * 0.5;
     let d = sd_round_box(in.local - half, half, in.radii);
-    let shape_a = clamp(0.5 - d, 0.0, 1.0);
-    let t = textureSample(tex, samp, in.uv);
+    let blur = max(in.params.x, 0.0);
+    var shape_a = clamp(0.5 - d, 0.0, 1.0);
+    if (blur > 0.01) {
+        shape_a = clamp((blur - d) / max(2.0 * blur, 0.0001), 0.0, 1.0);
+    }
+    let t = sample_blurred(tex, samp, in.uv, blur);
     let a = t.a * in.color.a * shape_a * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let rgb = filtered_rgb(in, t.rgb * in.color.rgb);
+    return vec4<f32>(rgb * a, a);
+}
+"#;
+
+const WGSL_IMAGE_MASK_FS: &str = r#"
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+@group(2) @binding(0) var mask_tex: texture_2d<f32>;
+@group(2) @binding(1) var mask_samp: sampler;
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let half = in.size * 0.5;
+    let d = sd_round_box(in.local - half, half, in.radii);
+    let blur = max(in.params.x, 0.0);
+    var shape_a = clamp(0.5 - d, 0.0, 1.0);
+    if (blur > 0.01) {
+        shape_a = clamp((blur - d) / max(2.0 * blur, 0.0001), 0.0, 1.0);
+    }
+    let t = sample_blurred(tex, samp, in.uv, blur);
+    let m = textureSample(mask_tex, mask_samp, in.mask_uv).a;
+    let a = t.a * in.color.a * shape_a * clip_mask(in.clip_pos.xy) * clamp(m, 0.0, 1.0);
     let rgb = filtered_rgb(in, t.rgb * in.color.rgb);
     return vec4<f32>(rgb * a, a);
 }
@@ -415,6 +602,9 @@ struct ClipData {
     trans: vec4<f32>,
     rect: vec4<f32>,
     radii: vec4<f32>,
+    shape: vec4<f32>,
+    shape2: vec4<f32>,
+    poly: array<vec4<f32>, 8>,
 };
 struct Globals {
     viewport: vec4<f32>,
@@ -482,6 +672,8 @@ struct Vertex {
     filter2: [f32; 4],
     mask: [f32; 4],
     mask_uv: [f32; 2],
+    mask_pos: [f32; 4],
+    mask_stops: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -490,6 +682,8 @@ struct VertexStyle {
     filter1: [f32; 4],
     filter2: [f32; 4],
     mask: [f32; 4],
+    mask_pos: [f32; 4],
+    mask_stops: [f32; 4],
 }
 
 impl VertexStyle {
@@ -499,13 +693,15 @@ impl VertexStyle {
         filter1: [0.0, 1.0, 0.0, 0.0],
         filter2: [0.0, 0.0, 1.0, 0.0],
         mask: [0.0, 0.0, 1.0, 1.0],
+        mask_pos: [0.0, 1.0, 1.0, 1.0],
+        mask_stops: [1.0, 1.0, 1.0, 1.0],
     };
 }
 
 const VERTEX_SIZE: usize = std::mem::size_of::<Vertex>();
 
 fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 14] = [
+    const ATTRS: [wgpu::VertexAttribute; 16] = [
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 8, shader_location: 1 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 16, shader_location: 2 },
@@ -520,6 +716,8 @@ fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 144, shader_location: 11 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 160, shader_location: 12 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 176, shader_location: 13 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 184, shader_location: 14 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 200, shader_location: 15 },
     ];
     wgpu::VertexBufferLayout {
         array_stride: VERTEX_SIZE as u64,
@@ -531,7 +729,9 @@ fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum PipelineKind {
     Rect,
+    RectMask,
     Image,
+    ImageMask,
     Tri,
     Shadow,
 }
@@ -548,6 +748,9 @@ struct ClipRecordGpu {
     trans: [f32; 4],
     size: [f32; 2],
     radii: [f32; 4],
+    shape: [f32; 4],
+    shape2: [f32; 4],
+    poly: [[f32; 4]; 8],
 }
 
 #[derive(Clone, Debug)]
@@ -562,6 +765,7 @@ struct DrawRun {
     clip_idx: usize,
     scissor: Option<[u32; 4]>,
     texture: Option<ResourceId>,
+    mask_texture: Option<ResourceId>,
     index_start: u32,
     index_count: u32,
 }
@@ -604,7 +808,14 @@ impl FrameBuilder {
         idx
     }
 
-    fn can_merge_run(&self, key: PipelineKey, clip_idx: usize, scissor: Option<[u32; 4]>, texture: Option<ResourceId>) -> bool {
+    fn can_merge_run(
+        &self,
+        key: PipelineKey,
+        clip_idx: usize,
+        scissor: Option<[u32; 4]>,
+        texture: Option<ResourceId>,
+        mask_texture: Option<ResourceId>,
+    ) -> bool {
         let start = self.indices.len() as u32;
         matches!(
             self.runs.last(),
@@ -613,6 +824,7 @@ impl FrameBuilder {
                     && last.clip_idx == clip_idx
                     && last.scissor == scissor
                     && last.texture == texture
+                    && last.mask_texture == mask_texture
                     && last.index_start + last.index_count == start
         )
     }
@@ -637,6 +849,7 @@ impl FrameBuilder {
         clip_empty: bool,
         scissor: Option<[u32; 4]>,
         texture: Option<ResourceId>,
+        mask_texture: Option<ResourceId>,
         pos: [[f32; 2]; 4],
         local: [[f32; 2]; 4],
         uv: [[f32; 2]; 4],
@@ -656,7 +869,7 @@ impl FrameBuilder {
             self.dropped += 1;
             return;
         }
-        let merge = self.can_merge_run(key, clip_idx, scissor, texture);
+        let merge = self.can_merge_run(key, clip_idx, scissor, texture, mask_texture);
         let Some(base) = self.reserve_geometry(4, 6, merge) else {
             return;
         };
@@ -676,6 +889,8 @@ impl FrameBuilder {
                 filter2: style.filter2,
                 mask: style.mask,
                 mask_uv: mask_uv[i],
+                mask_pos: style.mask_pos,
+                mask_stops: style.mask_stops,
             });
         }
         let start = self.indices.len() as u32;
@@ -692,6 +907,7 @@ impl FrameBuilder {
                 clip_idx,
                 scissor,
                 texture,
+                mask_texture,
                 index_start: start,
                 index_count: 6,
             });
@@ -719,7 +935,7 @@ impl FrameBuilder {
             self.dropped += 1;
             return;
         }
-        let merge = self.can_merge_run(key, clip_idx, scissor, texture);
+        let merge = self.can_merge_run(key, clip_idx, scissor, texture, None);
         let Some(base) = self.reserve_geometry(3, 3, merge) else {
             return;
         };
@@ -739,6 +955,8 @@ impl FrameBuilder {
                 filter2: style.filter2,
                 mask: style.mask,
                 mask_uv: mask_uv[i],
+                mask_pos: style.mask_pos,
+                mask_stops: style.mask_stops,
             });
         }
         let start = self.indices.len() as u32;
@@ -753,6 +971,7 @@ impl FrameBuilder {
                 clip_idx,
                 scissor,
                 texture,
+                mask_texture: None,
                 index_start: start,
                 index_count: 3,
             });
@@ -914,18 +1133,36 @@ const IDENTITY_COLOR_MATRIX: ColorMatrix = [
     [0.0, 0.0, 1.0, 0.0],
 ];
 
+/// One CSS `drop-shadow()` operation. Approximated by painting an offset SDF
+/// shadow silhouette behind the filtered box (does not blur arbitrary content).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DropShadow {
+    offset: [f32; 2],
+    blur: f32,
+    color: [f32; 4],
+}
+
 /// Parsed CSS `filter` declaration. `matrix` is a 3x4 color matrix applied
 /// to straight RGB in shader space (rows `[r,g,b,offset]`); `alpha` folds
-/// `opacity()` into the per-box primitive opacity on the CPU.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `opacity()` into the per-box primitive opacity on the CPU. `blur_radius`
+/// softens SDF edges (and samples a small 3x3 kernel for images) as an
+/// approximation; `drop_shadows` emits offset silhouette quads behind boxes.
+#[derive(Clone, Debug, PartialEq)]
 struct ColorFilter {
     matrix: ColorMatrix,
     alpha: f32,
+    blur_radius: f32,
+    drop_shadows: Vec<DropShadow>,
 }
 
 impl ColorFilter {
     fn identity() -> Self {
-        ColorFilter { matrix: IDENTITY_COLOR_MATRIX, alpha: 1.0 }
+        ColorFilter {
+            matrix: IDENTITY_COLOR_MATRIX,
+            alpha: 1.0,
+            blur_radius: 0.0,
+            drop_shadows: Vec::new(),
+        }
     }
 
     fn parse(raw: &str) -> Self {
@@ -963,9 +1200,23 @@ impl ColorFilter {
                     let a = parse_filter_amount(arg, 1.0).clamp(0.0, 100.0);
                     filter.matrix = color_matrix_compose(&contrast_matrix(a), &filter.matrix);
                 }
+                "hue-rotate" => {
+                    let deg = parse_filter_angle_degrees(arg).unwrap_or(0.0);
+                    filter.matrix = color_matrix_compose(&hue_rotate_matrix(deg), &filter.matrix);
+                }
                 "opacity" => {
                     let a = parse_filter_amount(arg, 1.0).clamp(0.0, 1.0);
                     filter.alpha *= a;
+                }
+                "blur" => {
+                    filter.blur_radius = parse_filter_px(arg, 0.0).clamp(0.0, 64.0);
+                }
+                "drop-shadow" => {
+                    if filter.drop_shadows.len() < 4 {
+                        if let Some(ds) = parse_drop_shadow(arg) {
+                            filter.drop_shadows.push(ds);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1090,6 +1341,65 @@ fn parse_filter_amount(arg: &str, default: f32) -> f32 {
     }
 }
 
+fn parse_filter_px(arg: &str, default: f32) -> f32 {
+    let s = arg.trim();
+    if s.is_empty() {
+        return default;
+    }
+    let num = s.strip_suffix("px").unwrap_or(s).trim();
+    match num.parse::<f32>() {
+        Ok(v) if v.is_finite() => v.max(0.0),
+        _ => default,
+    }
+}
+
+fn parse_filter_angle_degrees(arg: &str) -> Option<f32> {
+    let s = arg.trim().to_ascii_lowercase();
+    if let Some(v) = s.strip_suffix("deg") {
+        return v.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    }
+    if let Some(v) = s.strip_suffix("grad") {
+        return v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v * 0.9);
+    }
+    if let Some(v) = s.strip_suffix("rad") {
+        return v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(f32::to_degrees);
+    }
+    if let Some(v) = s.strip_suffix("turn") {
+        return v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v * 360.0);
+    }
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_drop_shadow(args: &str) -> Option<DropShadow> {
+    let mut lengths: Vec<f32> = Vec::new();
+    let mut color = [0.0, 0.0, 0.0, 0.5];
+    for tok in split_top_level_whitespace(args.trim()) {
+        if let Some(c) = parse_css_color(tok) {
+            color = c;
+            continue;
+        }
+        let t = tok.trim();
+        let num = t.strip_suffix("px").unwrap_or(t).trim();
+        if let Ok(v) = num.parse::<f32>() {
+            if v.is_finite() {
+                lengths.push(v);
+            }
+        }
+    }
+    if lengths.len() < 2 {
+        return None;
+    }
+    let dx = lengths[0];
+    let dy = lengths[1];
+    let blur = lengths.get(2).copied().unwrap_or(0.0).max(0.0).min(64.0);
+    color[3] = color[3].clamp(0.0, 1.0);
+    Some(DropShadow {
+        offset: [dx, dy],
+        blur,
+        color,
+    })
+}
+
 fn color_matrix_compose(after: &ColorMatrix, before: &ColorMatrix) -> ColorMatrix {
     let mut out = [[0.0f32; 4]; 3];
     for r in 0..3 {
@@ -1166,21 +1476,74 @@ fn contrast_matrix(a: f32) -> ColorMatrix {
     ]
 }
 
-/// Gradient mask parameters packed for the vertex shader:
-/// `[kind (0 none, 1 linear, 2 radial), angle_radians, start_alpha, end_alpha]`.
+/// CSS Filter Effects `hue-rotate()` 3x4 color matrix.
+fn hue_rotate_matrix(deg: f32) -> ColorMatrix {
+    let rad = deg.to_radians();
+    let c = rad.cos();
+    let s = rad.sin();
+    [
+        [
+            0.213 + 0.787 * c - 0.213 * s,
+            0.715 - 0.715 * c - 0.715 * s,
+            0.072 - 0.072 * c + 0.928 * s,
+            0.0,
+        ],
+        [
+            0.213 - 0.213 * c + 0.143 * s,
+            0.715 + 0.285 * c + 0.140 * s,
+            0.072 - 0.072 * c - 0.283 * s,
+            0.0,
+        ],
+        [
+            0.213 - 0.213 * c - 0.787 * s,
+            0.715 - 0.715 * c + 0.715 * s,
+            0.072 + 0.928 * c + 0.072 * s,
+            0.0,
+        ],
+    ]
+}
+
+/// Gradient mask parameters packed for vertex attributes:
+/// `mask = [kind (0 none, 1 linear, 2 radial, 3 conic, 4 image), angle_rad, stop_count, 0]`,
+/// plus up to four stop positions and alpha values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MaskParams {
     kind: f32,
     angle_rad: f32,
-    alpha0: f32,
-    alpha1: f32,
+    positions: [f32; 4],
+    alphas: [f32; 4],
+    stop_count: usize,
 }
 
 impl MaskParams {
-    const NONE: MaskParams = MaskParams { kind: 0.0, angle_rad: 0.0, alpha0: 1.0, alpha1: 1.0 };
+    const NONE: MaskParams = MaskParams {
+        kind: 0.0,
+        angle_rad: 0.0,
+        positions: [0.0, 1.0, 1.0, 1.0],
+        alphas: [1.0, 1.0, 1.0, 1.0],
+        stop_count: 0,
+    };
+
+    fn image() -> Self {
+        MaskParams {
+            kind: 4.0,
+            angle_rad: 0.0,
+            positions: [0.0, 1.0, 1.0, 1.0],
+            alphas: [1.0, 1.0, 1.0, 1.0],
+            stop_count: 0,
+        }
+    }
 
     fn as_vec4(self) -> [f32; 4] {
-        [self.kind, self.angle_rad, self.alpha0, self.alpha1]
+        [self.kind, self.angle_rad, self.stop_count as f32, 0.0]
+    }
+
+    fn positions_vec4(self) -> [f32; 4] {
+        self.positions
+    }
+
+    fn alphas_vec4(self) -> [f32; 4] {
+        self.alphas
     }
 
     fn parse(raw: Option<&str>) -> Self {
@@ -1195,17 +1558,28 @@ impl MaskParams {
         let lname = name.to_ascii_lowercase();
         let linear = lname == "linear-gradient" || lname == "repeating-linear-gradient";
         let radial = lname == "radial-gradient" || lname == "repeating-radial-gradient";
-        if !linear && !radial {
+        let conic = lname == "conic-gradient" || lname == "repeating-conic-gradient";
+        if !linear && !radial && !conic {
             return MaskParams::NONE;
         }
-        let mut angle_deg = 180.0f32;
-        let mut alphas: Vec<f32> = Vec::new();
+        let mut angle_deg = if linear { 180.0f32 } else { 0.0f32 };
+        let mut raw_stops: Vec<(Option<f32>, f32)> = Vec::new();
         for part in split_top_level_commas(args) {
             let token = part.trim();
             if token.is_empty() {
                 continue;
             }
             let lower = token.to_ascii_lowercase();
+            if conic && lower.contains("from") {
+                let toks = split_top_level_whitespace(&lower);
+                for w in toks.windows(2) {
+                    if w[0] == "from" {
+                        if let Some(deg) = parse_angle_degrees(w[1]) {
+                            angle_deg = deg;
+                        }
+                    }
+                }
+            }
             if linear {
                 if lower.starts_with("to ") {
                     if let Some(deg) = parse_direction_degrees(&lower) {
@@ -1213,30 +1587,140 @@ impl MaskParams {
                         continue;
                     }
                 }
+                if lower.starts_with("from ") || lower.starts_with("at ") {
+                    continue;
+                }
                 if let Some(deg) = parse_angle_degrees(&lower) {
                     angle_deg = deg;
                     continue;
                 }
             }
-            let first = split_top_level_whitespace(token).into_iter().next().unwrap_or("");
-            if let Some(color) = parse_css_color(first) {
-                alphas.push(color[3].clamp(0.0, 1.0));
+            let toks = split_top_level_whitespace(token);
+            let Some(first) = toks.first().copied() else {
+                continue;
+            };
+            let Some(color) = parse_css_color(first) else {
+                continue;
+            };
+            let mut pos: Option<f32> = None;
+            for t in toks.iter().skip(1) {
+                let ts = t.trim();
+                if let Some(pct) = ts.strip_suffix('%') {
+                    if let Ok(v) = pct.trim().parse::<f32>() {
+                        if v.is_finite() {
+                            pos = Some((v / 100.0).clamp(0.0, 1.0));
+                            break;
+                        }
+                    }
+                } else if let Ok(v) = ts.parse::<f32>() {
+                    if v.is_finite() {
+                        pos = Some(v.clamp(0.0, 1.0));
+                        break;
+                    }
+                }
             }
+            raw_stops.push((pos, color[3].clamp(0.0, 1.0)));
         }
-        if alphas.is_empty() {
+        if raw_stops.is_empty() {
             return MaskParams::NONE;
         }
-        let alpha0 = alphas[0];
-        let alpha1 = *alphas.last().unwrap_or(&alpha0);
-        if radial {
-            MaskParams { kind: 2.0, angle_rad: 0.0, alpha0, alpha1 }
-        } else {
-            MaskParams {
-                kind: 1.0,
-                angle_rad: angle_deg.to_radians(),
-                alpha0,
-                alpha1,
+        while raw_stops.len() > 4 {
+            let n = raw_stops.len();
+            let keep = [0usize, (n - 1) / 3, 2 * (n - 1) / 3, n - 1];
+            raw_stops = keep.iter().map(|&i| raw_stops[i]).collect();
+        }
+        let n = raw_stops.len();
+        let mut pos: Vec<Option<f32>> = raw_stops.iter().map(|(p, _)| *p).collect();
+        if pos[0].is_none() {
+            pos[0] = Some(0.0);
+        }
+        if pos[n - 1].is_none() {
+            pos[n - 1] = Some(1.0);
+        }
+        let mut i = 0usize;
+        while i < n {
+            if let Some(p) = pos[i] {
+                let mut j = i + 1;
+                while j < n && pos[j].is_none() {
+                    j += 1;
+                }
+                if j < n {
+                    let start = p;
+                    let end = pos[j].unwrap();
+                    let span = (j - i) as f32;
+                    for k in i + 1..j {
+                        pos[k] = Some(start + (end - start) * ((k - i) as f32 / span));
+                    }
+                }
+                i = j;
+            } else {
+                i += 1;
             }
+        }
+        let mut positions = [0.0f32; 4];
+        let mut alphas = [1.0f32; 4];
+        let mut last = 0.0f32;
+        for k in 0..n {
+            let mut p = pos[k].unwrap_or(0.0).clamp(0.0, 1.0);
+            if p < last {
+                p = last;
+            }
+            positions[k] = p;
+            alphas[k] = raw_stops[k].1;
+            last = p;
+        }
+        for k in n..4 {
+            positions[k] = 1.0;
+            alphas[k] = alphas[n - 1];
+        }
+        let kind = if linear {
+            1.0
+        } else if radial {
+            2.0
+        } else {
+            3.0
+        };
+        MaskParams {
+            kind,
+            angle_rad: if kind == 2.0 { 0.0 } else { angle_deg.to_radians() },
+            positions,
+            alphas,
+            stop_count: n,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MaskSpec {
+    None,
+    Gradient(MaskParams),
+    Image(String),
+}
+
+impl MaskSpec {
+    fn parse(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else { return MaskSpec::None };
+        let raw = raw.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+            return MaskSpec::None;
+        }
+        if let Some((name, args)) = find_css_function(raw) {
+            if name.eq_ignore_ascii_case("url") {
+                let inner = args
+                    .trim()
+                    .trim_matches(|c| c == '\'' || c == '"')
+                    .trim();
+                if !inner.is_empty() {
+                    return MaskSpec::Image(inner.to_string());
+                }
+                return MaskSpec::None;
+            }
+        }
+        let params = MaskParams::parse(Some(raw));
+        if params.kind > 0.0 {
+            MaskSpec::Gradient(params)
+        } else {
+            MaskSpec::None
         }
     }
 }
@@ -1304,9 +1788,50 @@ fn parse_clip_length(raw: &str, basis: f32) -> Option<f32> {
     t.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.max(0.0))
 }
 
-/// Parse `clip-path: inset(...)` and approximate `circle(...)` into a clip
-/// rectangle (layout coordinates) plus corner radii for the clip stack.
-fn parse_box_clip_path(raw: Option<&str>, b: &SceneBox) -> Option<([f32; 4], [f32; 4])> {
+const MAX_POLY_POINTS: usize = 16;
+
+/// Parsed `clip-path` geometry: an axis-aligned bounding rectangle for
+/// scissoring plus a shader shape (`0` rounded box, `1` ellipse, `2` polygon).
+#[derive(Clone, Debug, PartialEq)]
+struct ClipShape {
+    rect: [f32; 4],
+    corners: [f32; 4],
+    shape: [f32; 4],
+    shape2: [f32; 4],
+    poly: [[f32; 4]; 8],
+}
+
+impl ClipShape {
+    fn box_shape(rect: [f32; 4], corners: [f32; 4]) -> Self {
+        ClipShape {
+            rect,
+            corners,
+            shape: [0.0; 4],
+            shape2: [0.0; 4],
+            poly: [[0.0; 4]; 8],
+        }
+    }
+}
+
+fn parse_clip_position(args: &str, b: &SceneBox) -> [f32; 2] {
+    let mut cx = b.w * 0.5;
+    let mut cy = b.h * 0.5;
+    if let Some(pos) = args.to_ascii_lowercase().find(" at ") {
+        let at = &args[pos + 4..];
+        let toks = split_top_level_whitespace(at.trim());
+        if let Some(x) = toks.first().and_then(|t| parse_clip_length(t, b.w)) {
+            cx = x;
+        }
+        if let Some(y) = toks.get(1).and_then(|t| parse_clip_length(t, b.h)) {
+            cy = y;
+        }
+    }
+    [cx, cy]
+}
+
+/// Parse `clip-path: inset()`, `circle()`, `ellipse()` and `polygon()`
+/// into a clip rectangle plus shader shape parameters.
+fn parse_box_clip_path(raw: Option<&str>, b: &SceneBox) -> Option<ClipShape> {
     let raw = raw?.trim();
     if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
         return None;
@@ -1343,19 +1868,113 @@ fn parse_box_clip_path(raw: Option<&str>, b: &SceneBox) -> Option<([f32; 4], [f3
                     }
                 }
             }
-            Some((rect, radii))
+            Some(ClipShape::box_shape(rect, radii))
         }
         "circle" => {
-            let first = split_top_level_whitespace(args).into_iter().next().unwrap_or("");
-            let radius = if first.is_empty() || first.contains("at") {
+            let geom = match args.to_ascii_lowercase().find(" at ") {
+                Some(pos) => &args[..pos],
+                None => args,
+            };
+            let first = split_top_level_whitespace(geom.trim()).into_iter().next().unwrap_or("");
+            let radius = if first.is_empty() {
                 b.w.min(b.h) * 0.5
             } else {
                 parse_clip_length(first, b.w.min(b.h)).unwrap_or(b.w.min(b.h) * 0.5)
             };
             let radius = radius.clamp(0.0, b.w.min(b.h) * 0.5);
-            let cx = b.x + b.w * 0.5;
-            let cy = b.y + b.h * 0.5;
-            Some(([cx - radius, cy - radius, radius * 2.0, radius * 2.0], [radius; 4]))
+            let center = parse_clip_position(args, b);
+            let cx = b.x + center[0];
+            let cy = b.y + center[1];
+            Some(ClipShape::box_shape(
+                [cx - radius, cy - radius, radius * 2.0, radius * 2.0],
+                [radius; 4],
+            ))
+        }
+        "ellipse" => {
+            let geom = match args.to_ascii_lowercase().find(" at ") {
+                Some(pos) => &args[..pos],
+                None => args,
+            };
+            let toks = split_top_level_whitespace(geom.trim());
+            let rx = toks
+                .first()
+                .and_then(|t| parse_clip_length(t, b.w))
+                .unwrap_or(b.w * 0.5)
+                .clamp(0.0, b.w * 0.5);
+            let ry = toks
+                .get(1)
+                .and_then(|t| parse_clip_length(t, b.h))
+                .unwrap_or(b.h * 0.5)
+                .clamp(0.0, b.h * 0.5);
+            let center = parse_clip_position(args, b);
+            let cx = b.x + center[0];
+            let cy = b.y + center[1];
+            let rect = [cx - rx, cy - ry, rx * 2.0, ry * 2.0];
+            Some(ClipShape {
+                rect,
+                corners: [0.0; 4],
+                shape: [1.0, rx, ry, rx],
+                shape2: [ry, 0.0, 0.0, 0.0],
+                poly: [[0.0; 4]; 8],
+            })
+        }
+        "polygon" => {
+            let parts = split_top_level_commas(args);
+            let mut parts_iter = parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty());
+            let mut points: Vec<[f32; 2]> = Vec::new();
+            if let Some(first) = parts_iter.clone().next() {
+                if first.eq_ignore_ascii_case("nonzero")
+                    || first.eq_ignore_ascii_case("evenodd")
+                {
+                    parts_iter.next();
+                }
+            }
+            for part in parts_iter {
+                let toks = split_top_level_whitespace(part);
+                if toks.len() < 2 {
+                    continue;
+                }
+                let x = parse_clip_length(toks[0], b.w)?;
+                let y = parse_clip_length(toks[1], b.h)?;
+                points.push([b.x + x, b.y + y]);
+                if points.len() >= MAX_POLY_POINTS {
+                    break;
+                }
+            }
+            if points.len() < 3 {
+                return None;
+            }
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in &points {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+            }
+            let rect = [min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)];
+            let mut poly = [[0.0f32; 4]; 8];
+            for (i, p) in points.iter().enumerate() {
+                let pair = i / 2;
+                let lx = p[0] - min_x;
+                let ly = p[1] - min_y;
+                if i % 2 == 0 {
+                    poly[pair][0] = lx;
+                    poly[pair][1] = ly;
+                } else {
+                    poly[pair][2] = lx;
+                    poly[pair][3] = ly;
+                }
+            }
+            Some(ClipShape {
+                rect,
+                corners: [0.0; 4],
+                shape: [2.0, points.len() as f32, 0.0, 0.0],
+                shape2: [0.0; 4],
+                poly,
+            })
         }
         _ => None,
     }
@@ -1377,13 +1996,16 @@ struct TextState {
     engine: TextEngine,
     atlas: GlyphAtlas,
     atlas_texture: Option<ResourceId>,
+    color_atlas_texture: Option<ResourceId>,
     uploaded_version: u64,
+    uploaded_color_version: u64,
 }
 
 struct PreparedGlyph {
     glyph: ShapedGlyph,
     atlas: Option<AtlasGlyph>,
     px: f32,
+    color: bool,
 }
 
 struct PreparedLine {
@@ -1400,6 +2022,7 @@ struct BuildCtx<'a> {
     textures: &'a HashMap<ResourceId, TextureRecord>,
     prepared_text: &'a HashMap<u32, PreparedText>,
     glyph_atlas: Option<(ResourceId, u32)>,
+    color_glyph_atlas: Option<(ResourceId, u32)>,
 }
 
 impl<'a> BuildCtx<'a> {
@@ -1443,7 +2066,10 @@ struct BuildState {
     target_h: f32,
     filter: ColorMatrix,
     filter_alpha: f32,
+    filter_blur: f32,
+    drop_shadows: Vec<DropShadow>,
     mask: MaskParams,
+    mask_image: Option<ResourceId>,
     box_rect: [f32; 4],
 }
 
@@ -1461,7 +2087,10 @@ impl BuildState {
             target_h: h,
             filter: IDENTITY_COLOR_MATRIX,
             filter_alpha: 1.0,
+            filter_blur: 0.0,
+            drop_shadows: Vec::new(),
             mask: MaskParams::NONE,
+            mask_image: None,
             box_rect: [0.0, 0.0, 1.0, 1.0],
         }
     }
@@ -1472,6 +2101,8 @@ impl BuildState {
             filter1: self.filter[1],
             filter2: self.filter[2],
             mask: self.mask.as_vec4(),
+            mask_pos: self.mask.positions_vec4(),
+            mask_stops: self.mask.alphas_vec4(),
         }
     }
 
@@ -1526,10 +2157,11 @@ impl BuildState {
         self.clip_empty = empty;
     }
 
-    fn push_clip(&mut self, bld: &mut FrameBuilder, rect: [f32; 4], corners: [f32; 4]) {
+    fn push_clip(&mut self, bld: &mut FrameBuilder, clip: &ClipShape) {
+        let rect = clip.rect;
         let w = if rect[2].is_finite() { rect[2].max(0.0) } else { 0.0 };
         let h = if rect[3].is_finite() { rect[3].max(0.0) } else { 0.0 };
-        let radii = clean_radii(corners, w, h);
+        let radii = clean_radii(clip.corners, w, h);
         let corners_layout = [
             [rect[0], rect[1]],
             [rect[0] + rect[2], rect[1]],
@@ -1555,12 +2187,18 @@ impl BuildState {
                 trans: [inv[4] - rect[0], inv[5] - rect[1], 0.0, 0.0],
                 size: [w, h],
                 radii,
+                shape: clip.shape,
+                shape2: clip.shape2,
+                poly: clip.poly,
             },
             None => ClipRecordGpu {
                 inv: ZERO4,
                 trans: ZERO4,
                 size: [0.0, 0.0],
                 radii: ZERO4,
+                shape: clip.shape,
+                shape2: clip.shape2,
+                poly: clip.poly,
             },
         };
         self.clips.push(ActiveClip { gpu, aabb });
@@ -1617,20 +2255,38 @@ fn emit_rect_quad(
     if !has_fill && !has_border {
         return;
     }
-    let local = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
-    let layout = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    let blur = if st.filter_blur.is_finite() { st.filter_blur.clamp(0.0, 64.0) } else { 0.0 };
+    let margin = if blur > 0.01 { blur } else { 0.0 };
+    let local = [
+        [-margin, -margin],
+        [w + margin, -margin],
+        [w + margin, h + margin],
+        [-margin, h + margin],
+    ];
+    let layout = [
+        [x - margin, y - margin],
+        [x + w + margin, y - margin],
+        [x + w + margin, y + h + margin],
+        [x - margin, y + h + margin],
+    ];
     let mut pos = [[0.0f32; 2]; 4];
     let mut mask_uv = [[0.0f32; 2]; 4];
     for i in 0..4 {
         pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
         mask_uv[i] = st.mask_uv(layout[i][0], layout[i][1]);
     }
+    let (kind, tex, mask_tex) = if let Some(mid) = st.mask_image {
+        (PipelineKind::RectMask, Some(mid), None)
+    } else {
+        (PipelineKind::Rect, None, None)
+    };
     bld.push_quad(
-        PipelineKey { kind: PipelineKind::Rect, blend },
+        PipelineKey { kind, blend },
         st.clip_state_idx,
         st.clip_empty,
         st.scissor,
-        None,
+        tex,
+        mask_tex,
         pos,
         local,
         [[0.0; 2]; 4],
@@ -1639,7 +2295,7 @@ fn emit_rect_quad(
         bc,
         rad,
         [w, h],
-        [fill_kind, bw, 0.0, 0.0],
+        [fill_kind, bw, blur, 0.0],
         st.vertex_style(),
         mask_uv,
     );
@@ -1654,11 +2310,14 @@ fn emit_shadow_quad(
     w: f32,
     h: f32,
     radii: [f32; 4],
-    opacity: f32,
+    color: [f32; 4],
     blur: f32,
     offset: [f32; 2],
 ) {
     if st.clip_empty || !(w > 0.0) || !(h > 0.0) || !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    if color.iter().any(|v| !v.is_finite()) || color[3] <= 0.0 {
         return;
     }
     let blur = if blur.is_finite() { blur.clamp(0.5, 64.0) } else { SHADOW_BLUR };
@@ -1678,16 +2337,12 @@ fn emit_shadow_quad(
         pos[i] = apply_mat(st.tf, lx, ly);
         mask_uv[i] = st.mask_uv(lx, ly);
     }
-    let alpha = SHADOW_ALPHA * opacity;
-    if alpha <= 0.0 {
-        return;
-    }
-    let color = [0.0, 0.0, 0.0, alpha];
     bld.push_quad(
         PipelineKey { kind: PipelineKind::Shadow, blend: BlendMode::Normal },
         st.clip_state_idx,
         st.clip_empty,
         st.scissor,
+        None,
         None,
         pos,
         local,
@@ -1747,19 +2402,25 @@ fn emit_image_quad(
     };
     let ix = x + (w - dw) * 0.5;
     let iy = y + (h - dh) * 0.5;
+    let blur = if st.filter_blur.is_finite() { st.filter_blur.clamp(0.0, 64.0) } else { 0.0 };
+    let margin = if blur > 0.01 { blur } else { 0.0 };
     let layout = [
-        [ix, iy],
-        [ix + dw, iy],
-        [ix + dw, iy + dh],
-        [ix, iy + dh],
+        [ix - margin, iy - margin],
+        [ix + dw + margin, iy - margin],
+        [ix + dw + margin, iy + dh + margin],
+        [ix - margin, iy + dh + margin],
     ];
     let mut local = [[0.0f32; 2]; 4];
     let mut pos = [[0.0f32; 2]; 4];
     let mut mask_uv = [[0.0f32; 2]; 4];
+    let mut uv = [[0.0f32; 2]; 4];
+    let inv_dw = 1.0 / dw.max(1e-5);
+    let inv_dh = 1.0 / dh.max(1e-5);
     for i in 0..4 {
         local[i] = [layout[i][0] - x, layout[i][1] - y];
         pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
         mask_uv[i] = st.mask_uv(layout[i][0], layout[i][1]);
+        uv[i] = [(layout[i][0] - ix) * inv_dw, (layout[i][1] - iy) * inv_dh];
     }
     let mut c = tint;
     if !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite() || !c[3].is_finite() {
@@ -1770,13 +2431,18 @@ fn emit_image_quad(
         return;
     }
     let rad = clean_radii(radii, w, h);
-    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let kind = if st.mask_image.is_some() {
+        PipelineKind::ImageMask
+    } else {
+        PipelineKind::Image
+    };
     bld.push_quad(
-        PipelineKey { kind: PipelineKind::Image, blend },
+        PipelineKey { kind, blend },
         st.clip_state_idx,
         st.clip_empty,
         st.scissor,
         Some(tex_id),
+        st.mask_image,
         pos,
         local,
         uv,
@@ -1785,7 +2451,7 @@ fn emit_image_quad(
         ZERO4,
         rad,
         [w, h],
-        ZERO4,
+        [blur, 0.0, 0.0, 0.0],
         st.vertex_style(),
         mask_uv,
     );
@@ -1874,11 +2540,12 @@ fn emit_text_glyphs(
     opacity: f32,
     blend: BlendMode,
     glyph_atlas: Option<(ResourceId, u32)>,
+    color_glyph_atlas: Option<(ResourceId, u32)>,
 ) {
-    let Some((atlas_tex, atlas_dim)) = glyph_atlas else {
+    let Some((mono_tex, mono_dim)) = glyph_atlas else {
         return;
     };
-    if atlas_dim == 0 || st.clip_empty {
+    if mono_dim == 0 || st.clip_empty {
         return;
     }
     let mut color = parse_css_color(color_css).unwrap_or([0.0, 0.0, 0.0, 1.0]);
@@ -1886,12 +2553,23 @@ fn emit_text_glyphs(
     if color[3] <= 0.0 {
         return;
     }
-    let inv_dim = 1.0 / atlas_dim as f32;
     for line in &prepared.lines {
         for pg in &line.glyphs {
             let Some(atlas) = &pg.atlas else {
                 continue;
             };
+            let (atlas_tex, atlas_dim, tint) = if pg.color {
+                let Some((ctex, cdim)) = color_glyph_atlas else {
+                    continue;
+                };
+                (ctex, cdim, [1.0, 1.0, 1.0, opacity])
+            } else {
+                (mono_tex, mono_dim, color)
+            };
+            if atlas_dim == 0 {
+                continue;
+            }
+            let inv_dim = 1.0 / atlas_dim as f32;
             let rect = atlas.rect;
             if rect.is_empty() {
                 continue;
@@ -1930,10 +2608,11 @@ fn emit_text_glyphs(
                 st.clip_empty,
                 st.scissor,
                 Some(atlas_tex),
+                None,
                 pos,
                 local,
                 uv,
-                color,
+                tint,
                 ZERO4,
                 ZERO4,
                 ZERO4,
@@ -1957,6 +2636,23 @@ fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildC
         return;
     }
     let blend = BlendMode::parse(&b.blend_mode);
+    if !st.drop_shadows.is_empty() {
+        let shadow_radii = match &b.kind {
+            BoxKind::Block { radius, .. } | BoxKind::Text { radius, .. } => {
+                clean_radii(b.radius_corners.unwrap_or([*radius; 4]), w, h)
+            }
+            BoxKind::Input { radius, .. } | BoxKind::Button { radius, .. } => {
+                clean_radii(b.radius_corners.unwrap_or([*radius; 4]), w, h)
+            }
+            _ => clean_radii(b.radius_corners.unwrap_or([0.0; 4]), w, h),
+        };
+        for ds in &st.drop_shadows {
+            let mut sc = ds.color;
+            sc[3] = (sc[3] * opacity).clamp(0.0, 1.0);
+            let shadow_blur = ds.blur.max(st.filter_blur * 0.5);
+            emit_shadow_quad(bld, st, x, y, w, h, shadow_radii, sc, shadow_blur, ds.offset);
+        }
+    }
     match &b.kind {
         BoxKind::Image { src, .. } => {
             if let Some((id, tw, th)) = ctx.lookup_image(src) {
@@ -1972,7 +2668,9 @@ fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildC
             if let Some(paint) = parse_box_paint(b) {
                 let radii = clean_radii(paint.radii, w, h);
                 if paint.shadow {
-                    emit_shadow_quad(bld, st, x, y, w, h, radii, opacity, SHADOW_BLUR, SHADOW_OFFSET);
+                    let mut sc = [0.0, 0.0, 0.0, SHADOW_ALPHA * opacity];
+                    sc[3] = sc[3].clamp(0.0, 1.0);
+                    emit_shadow_quad(bld, st, x, y, w, h, radii, sc, SHADOW_BLUR, SHADOW_OFFSET);
                 }
                 let bg_img = b
                     .bg_image
@@ -2007,7 +2705,15 @@ fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildC
             if let BoxKind::Text { color, .. } = &b.kind {
                 if let Some(prepared) = ctx.prepared_text.get(&b.id) {
                     emit_text_glyphs(
-                        bld, st, b, prepared, color, opacity, blend, ctx.glyph_atlas,
+                        bld,
+                        st,
+                        b,
+                        prepared,
+                        color,
+                        opacity,
+                        blend,
+                        ctx.glyph_atlas,
+                        ctx.color_glyph_atlas,
                     );
                 }
             }
@@ -2225,7 +2931,8 @@ fn build_scene_frame(
     for cmd in &list.commands {
         match cmd {
             PaintCommand::ClipRect { rect, corners, .. } => {
-                st.push_clip(&mut bld, *rect, *corners);
+                let clip = ClipShape::box_shape(*rect, *corners);
+                st.push_clip(&mut bld, &clip);
             }
             PaintCommand::PushTransform { tf: t, origin, .. } => {
                 let local = [
@@ -2247,11 +2954,35 @@ fn build_scene_frame(
                 let filter = ColorFilter::parse(b.filter.as_deref().unwrap_or(""));
                 st.filter = filter.matrix;
                 st.filter_alpha = if filter.alpha.is_finite() { filter.alpha.clamp(0.0, 1.0) } else { 1.0 };
-                st.mask = MaskParams::parse(b.mask_image.as_deref());
+                st.filter_blur = if filter.blur_radius.is_finite() {
+                    filter.blur_radius.clamp(0.0, 64.0)
+                } else {
+                    0.0
+                };
+                st.drop_shadows = filter.drop_shadows.clone();
+                match MaskSpec::parse(b.mask_image.as_deref()) {
+                    MaskSpec::Gradient(mask) => {
+                        st.mask = mask;
+                        st.mask_image = None;
+                    }
+                    MaskSpec::Image(src) => {
+                        if let Some((id, _, _)) = ctx.lookup_image(&src) {
+                            st.mask = MaskParams::image();
+                            st.mask_image = Some(id);
+                        } else {
+                            st.mask = MaskParams::NONE;
+                            st.mask_image = None;
+                        }
+                    }
+                    MaskSpec::None => {
+                        st.mask = MaskParams::NONE;
+                        st.mask_image = None;
+                    }
+                }
                 st.box_rect = [b.x, b.y, b.w.max(1e-6), b.h.max(1e-6)];
                 let box_clip = parse_box_clip_path(b.clip_path.as_deref(), b);
-                if let Some((rect, corners)) = box_clip {
-                    st.push_clip(&mut bld, rect, corners);
+                if let Some(clip) = &box_clip {
+                    st.push_clip(&mut bld, clip);
                 }
                 paint_box(&mut bld, &st, b, ctx);
                 if box_clip.is_some() {
@@ -2277,7 +3008,9 @@ struct Layouts {
 
 struct ShaderModules {
     rect: wgpu::ShaderModule,
+    rect_mask: wgpu::ShaderModule,
     image: wgpu::ShaderModule,
+    image_mask: wgpu::ShaderModule,
     tri: wgpu::ShaderModule,
     shadow: wgpu::ShaderModule,
     overlay: wgpu::ShaderModule,
@@ -2408,7 +3141,21 @@ fn create_shaders(device: &wgpu::Device) -> ShaderModules {
     let common = WGSL_COMMON;
     ShaderModules {
         rect: make_shader(device, "rust_browser_wgpu_rect_shader", format!("{common}\n{WGSL_RECT_FS}")),
-        image: make_shader(device, "rust_browser_wgpu_image_shader", format!("{common}\n{WGSL_IMAGE_FS}")),
+        rect_mask: make_shader(
+            device,
+            "rust_browser_wgpu_rect_mask_shader",
+            format!("{common}\n{WGSL_RECT_MASK_FS}"),
+        ),
+        image: make_shader(
+            device,
+            "rust_browser_wgpu_image_shader",
+            format!("{common}\n{WGSL_IMAGE_SAMPLE}\n{WGSL_IMAGE_FS}"),
+        ),
+        image_mask: make_shader(
+            device,
+            "rust_browser_wgpu_image_mask_shader",
+            format!("{common}\n{WGSL_IMAGE_SAMPLE}\n{WGSL_IMAGE_MASK_FS}"),
+        ),
         tri: make_shader(device, "rust_browser_wgpu_tri_shader", format!("{common}\n{WGSL_TRI_FS}")),
         shadow: make_shader(device, "rust_browser_wgpu_shadow_shader", format!("{common}\n{WGSL_SHADOW_FS}")),
         overlay: make_shader(device, "rust_browser_wgpu_overlay_shader", WGSL_OVERLAY.to_string()),
@@ -2489,7 +3236,9 @@ fn create_shape_pipeline(
     let key = normalized_pipeline_key(key);
     let (module, layout, label, blend) = match key.kind {
         PipelineKind::Rect => (&shaders.rect, &layouts.pl_uniform, "rust_browser_wgpu_rect_pipeline", key.blend),
+        PipelineKind::RectMask => (&shaders.rect_mask, &layouts.pl_texture, "rust_browser_wgpu_rect_mask_pipeline", key.blend),
         PipelineKind::Image => (&shaders.image, &layouts.pl_texture, "rust_browser_wgpu_image_pipeline", key.blend),
+        PipelineKind::ImageMask => (&shaders.image_mask, &layouts.pl_overlay, "rust_browser_wgpu_image_mask_pipeline", key.blend),
         PipelineKind::Tri => (&shaders.tri, &layouts.pl_uniform, "rust_browser_wgpu_tri_pipeline", key.blend),
         PipelineKind::Shadow => (&shaders.shadow, &layouts.pl_uniform, "rust_browser_wgpu_shadow_pipeline", BlendMode::Normal),
     };
@@ -2745,7 +3494,7 @@ fn serialize_clip_states(states: &[ClipState], viewport: [f32; 2]) -> Vec<u8> {
         let n = st.clips.len().min(MAX_CLIPS) as u32;
         out[base + 16..base + 20].copy_from_slice(&n.to_le_bytes());
         for (ci, clip) in st.clips.iter().take(MAX_CLIPS).enumerate() {
-            let off = base + 32 + ci * 64;
+            let off = base + 32 + ci * 224;
             for (j, v) in clip.inv.iter().enumerate() {
                 put_f32(&mut out, off + j * 4, *v);
             }
@@ -2756,6 +3505,17 @@ fn serialize_clip_states(states: &[ClipState], viewport: [f32; 2]) -> Vec<u8> {
             put_f32(&mut out, off + 36, clip.size[1]);
             for (j, v) in clip.radii.iter().enumerate() {
                 put_f32(&mut out, off + 48 + j * 4, *v);
+            }
+            for (j, v) in clip.shape.iter().enumerate() {
+                put_f32(&mut out, off + 64 + j * 4, *v);
+            }
+            for (j, v) in clip.shape2.iter().enumerate() {
+                put_f32(&mut out, off + 80 + j * 4, *v);
+            }
+            for (pi, pv) in clip.poly.iter().enumerate() {
+                for (j, v) in pv.iter().enumerate() {
+                    put_f32(&mut out, off + 96 + pi * 16 + j * 4, *v);
+                }
             }
         }
     }
@@ -2878,6 +3638,7 @@ fn validate_dimensions(width: u32, height: u32, scale_factor: f32) -> Result<(),
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_draw(
     rp: &mut wgpu::RenderPass<'_>,
     run: &DrawRun,
@@ -2886,6 +3647,7 @@ fn encode_draw(
     vertex_buffer: &wgpu::Buffer,
     index_buffer: &wgpu::Buffer,
     texture_bind_group: Option<&wgpu::BindGroup>,
+    mask_bind_group: Option<&wgpu::BindGroup>,
     full_scissor: [u32; 4],
 ) -> bool {
     let scissor = run.scissor.unwrap_or(full_scissor);
@@ -2898,6 +3660,9 @@ fn encode_draw(
     if let Some(bg) = texture_bind_group {
         rp.set_bind_group(1, bg, &[]);
     }
+    if let Some(bg) = mask_bind_group {
+        rp.set_bind_group(2, bg, &[]);
+    }
     rp.set_vertex_buffer(0, vertex_buffer.slice(..));
     rp.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
     rp.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
@@ -2906,7 +3671,7 @@ fn encode_draw(
 }
 
 fn vertex_bytes(verts: &[Vertex]) -> &[u8] {
-    debug_assert_eq!(VERTEX_SIZE, 184);
+    debug_assert_eq!(VERTEX_SIZE, 216);
     debug_assert!(cfg!(target_endian = "little"));
     // Sound: Vertex is repr(C) with only f32 fields (no padding; size 112).
     unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), std::mem::size_of_val(verts)) }
@@ -3003,12 +3768,17 @@ impl WgpuRenderer {
             if let Some(id) = old.atlas_texture {
                 self.destroy_resource(id);
             }
+            if let Some(id) = old.color_atlas_texture {
+                self.destroy_resource(id);
+            }
         }
         self.text = Some(TextState {
             engine: TextEngine::new(db),
             atlas,
             atlas_texture: None,
+            color_atlas_texture: None,
             uploaded_version: u64::MAX,
+            uploaded_color_version: u64::MAX,
         });
         Ok(())
     }
@@ -3100,6 +3870,7 @@ impl WgpuRenderer {
                         glyph: g.clone(),
                         atlas: None,
                         px: *font_size,
+                        color: false,
                     });
                 }
                 lines.push(PreparedLine { left: line.left, glyphs });
@@ -3114,7 +3885,13 @@ impl WgpuRenderer {
             for line in &mut pt.lines {
                 for pg in &mut line.glyphs {
                     let key = GlyphKey::new(pg.glyph.font_index, pg.glyph.glyph_id, pg.px);
-                    pg.atlas = state.atlas.peek(&key);
+                    if state.atlas.is_color_glyph(&key) {
+                        pg.color = true;
+                        pg.atlas = state.atlas.peek_color(&key);
+                    } else {
+                        pg.color = false;
+                        pg.atlas = state.atlas.peek(&key);
+                    }
                 }
             }
             out.insert(id, pt);
@@ -3124,9 +3901,9 @@ impl WgpuRenderer {
 
     fn sync_glyph_atlas_texture(
         &mut self,
-    ) -> Result<Option<(ResourceId, u32)>, RendererError> {
+    ) -> Result<(Option<(ResourceId, u32)>, Option<(ResourceId, u32)>), RendererError> {
         let Some(st) = self.text.as_ref() else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let dim = st.atlas.dimension();
         let existing = st.atlas_texture;
@@ -3155,7 +3932,45 @@ impl WgpuRenderer {
                 st.uploaded_version = version;
             }
         }
-        Ok(Some((id, dim)))
+
+        let (has_color, color_existing, color_version, color_dirty) = {
+            let st = self.text.as_ref().unwrap();
+            (
+                st.atlas.has_color_glyphs(),
+                st.color_atlas_texture,
+                st.atlas.color_version(),
+                st.uploaded_color_version != st.atlas.color_version(),
+            )
+        };
+        let color_result = if has_color || color_existing.is_some() {
+            let cid = if let Some(id) = color_existing {
+                id
+            } else {
+                let id = self.create_texture(TextureDesc {
+                    width: dim,
+                    height: dim,
+                    label: "color_glyph_atlas".into(),
+                })?;
+                if let Some(st) = self.text.as_mut() {
+                    st.color_atlas_texture = Some(id);
+                }
+                id
+            };
+            if color_dirty {
+                let bytes = {
+                    let st = self.text.as_ref().unwrap();
+                    st.atlas.color_atlas_data().to_vec()
+                };
+                self.update_texture(cid, &bytes)?;
+                if let Some(st) = self.text.as_mut() {
+                    st.uploaded_color_version = color_version;
+                }
+            }
+            Some((cid, dim))
+        } else {
+            None
+        };
+        Ok((Some((id, dim)), color_result))
     }
 
     /// Test hook to exercise device-loss state/recovery without crashing the
@@ -3370,8 +4185,10 @@ impl WgpuRenderer {
             }
             let radii = clean_radii(r.radii, rw, rh);
             if r.shadow_blur > 0.0 {
+                let mut sc = [0.0, 0.0, 0.0, SHADOW_ALPHA * opacity];
+                sc[3] = sc[3].clamp(0.0, 1.0);
                 emit_shadow_quad(
-                    &mut bld, &st, x, y, rw, rh, radii, opacity, r.shadow_blur, SHADOW_OFFSET,
+                    &mut bld, &st, x, y, rw, rh, radii, sc, r.shadow_blur, SHADOW_OFFSET,
                 );
             }
             emit_rect_quad(
@@ -3584,6 +4401,9 @@ impl WgpuRenderer {
                 if let Some(tid) = run.texture {
                     textures_used.insert(tid);
                 }
+                if let Some(tid) = run.mask_texture {
+                    textures_used.insert(tid);
+                }
             }
             for key in needed {
                 ensure_pipeline(gpu, key);
@@ -3629,8 +4449,11 @@ impl WgpuRenderer {
                             let tbg = run.texture.and_then(|tid| {
                                 self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
                             });
+                            let mbg = run.mask_texture.and_then(|tid| {
+                                self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
+                            });
                             if encode_draw(
-                                &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, full_scissor,
+                                &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, mbg, full_scissor,
                             ) {
                                 draw_calls += 1;
                             }
@@ -3687,8 +4510,11 @@ impl WgpuRenderer {
                             let tbg = run.texture.and_then(|tid| {
                                 self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
                             });
+                            let mbg = run.mask_texture.and_then(|tid| {
+                                self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
+                            });
                             if encode_draw(
-                                &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, full_scissor,
+                                &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, mbg, full_scissor,
                             ) {
                                 draw_calls += 1;
                             }
@@ -3749,8 +4575,11 @@ impl WgpuRenderer {
                                 let tbg = run.texture.and_then(|tid| {
                                     self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
                                 });
+                                let mbg = run.mask_texture.and_then(|tid| {
+                                    self.textures.get(&tid).and_then(|r| r.gpu.as_ref()).map(|t| &t.bind_group)
+                                });
                                 if encode_draw(
-                                    &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, full_scissor,
+                                    &mut rp, run, pipe, &uniform_bind_group, vb, ib, tbg, mbg, full_scissor,
                                 ) {
                                     draw_calls += 1;
                                 }
@@ -3912,13 +4741,14 @@ impl Renderer for WgpuRenderer {
         };
         let prep_start = Instant::now();
         let prepared_text = self.prepare_text_layout(list)?;
-        let glyph_atlas = self.sync_glyph_atlas_texture()?;
+        let (glyph_atlas, color_glyph_atlas) = self.sync_glyph_atlas_texture()?;
         let builder = {
             let ctx = BuildCtx {
                 uri_map: &self.uri_map,
                 textures: &self.textures,
                 prepared_text: &prepared_text,
                 glyph_atlas,
+                color_glyph_atlas,
             };
             build_scene_frame(list, &ctx, width, height)
         };
@@ -4335,6 +5165,7 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
                 [[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 1.0], [x, 1.0]],
                 [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                 [[0.0; 2]; 4],
@@ -4355,7 +5186,7 @@ mod tests {
         // Clip-empty primitives are skipped without consuming geometry.
         let before = b.verts.len();
         b.push_quad(
-            key, 0, true, None, None,
+            key, 0, true, None, None, None,
             [[0.0; 2]; 4], [[0.0; 2]; 4], [[0.0; 2]; 4],
             WHITE, ZERO4, ZERO4, ZERO4, [1.0, 1.0], ZERO4,
             VertexStyle::IDENTITY, [[0.0, 0.0]; 4],
@@ -4376,7 +5207,7 @@ mod tests {
         assert_eq!(BlendMode::parse("unknown"), BlendMode::Normal);
         assert_eq!(ImageFit::parse("contain"), ImageFit::Contain);
         assert_eq!(ImageFit::parse("bogus"), ImageFit::Fill);
-        assert_eq!(VERTEX_SIZE, 184);
+        assert_eq!(VERTEX_SIZE, 216);
     }
 
     #[test]
@@ -4699,10 +5530,10 @@ mod tests {
         let linear = MaskParams::parse(Some("linear-gradient(to right, black, transparent)"));
         assert_eq!(linear.kind, 1.0);
         assert!((linear.angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-        assert!((linear.alpha0 - 1.0).abs() < 1e-5 && linear.alpha1.abs() < 1e-5);
+        assert!((linear.alphas[0] - 1.0).abs() < 1e-5 && linear.alphas[1].abs() < 1e-5 && linear.stop_count == 2);
         let radial = MaskParams::parse(Some("radial-gradient(rgba(0,0,0,0.8), transparent)"));
         assert_eq!(radial.kind, 2.0);
-        assert!((radial.alpha0 - 0.8).abs() < 1e-5);
+        assert!((radial.alphas[0] - 0.8).abs() < 1e-5);
         assert_eq!(MaskParams::parse(Some("url(#mask)")).kind, 0.0);
     }
 
@@ -4827,6 +5658,376 @@ mod tests {
         // clip-path circle(50%) keeps center and cuts the corner.
         assert_eq!(px(145, 265), [255, 0, 255, 255], "circle inside");
         assert_eq!(px(122, 242), [255, 255, 255, 255], "circle corner outside");
+        r.shutdown();
+    }
+
+    #[test]
+    fn extended_filter_mask_clip_parsers() {
+        // hue-rotate matrix: red rotated 120deg becomes green-dominant.
+        let hue = ColorFilter::parse("hue-rotate(120deg)");
+        let r = hue.matrix[0][0];
+        let g = hue.matrix[1][0];
+        assert!(g > 0.3 && r < 0.05, "red->green matrix r={r} g={g}");
+        // Command order with existing filters is preserved in matrix composition.
+        let a = ColorFilter::parse("grayscale(100%) hue-rotate(120deg)");
+        let b = ColorFilter::parse("hue-rotate(120deg) grayscale(100%)");
+        assert_ne!(a.matrix, b.matrix);
+        let inv_first = ColorFilter::parse("invert(100%) hue-rotate(120deg)");
+        let hue_first = ColorFilter::parse("hue-rotate(120deg) invert(100%)");
+        assert_ne!(inv_first.matrix, hue_first.matrix);
+
+        let blur_ds = ColorFilter::parse("blur(3px) drop-shadow(4px 6px 2px #ff0000) opacity(50%)");
+        assert!((blur_ds.blur_radius - 3.0).abs() < 1e-5);
+        assert!((blur_ds.alpha - 0.5).abs() < 1e-5);
+        assert_eq!(blur_ds.drop_shadows.len(), 1);
+        let ds = blur_ds.drop_shadows[0];
+        assert_eq!(ds.offset, [4.0, 6.0]);
+        assert!((ds.blur - 2.0).abs() < 1e-5);
+        assert!(ds.color[0] > 0.9 && ds.color[1] < 0.1 && ds.color[2] < 0.1);
+
+        // Multi-stop linear mask with explicit stop positions.
+        let stops = MaskParams::parse(Some(
+            "linear-gradient(to right, black 0%, transparent 50%, black 100%)",
+        ));
+        assert_eq!(stops.kind, 1.0);
+        assert_eq!(stops.stop_count, 3);
+        assert!((stops.positions[0] - 0.0).abs() < 1e-5);
+        assert!((stops.positions[1] - 0.5).abs() < 1e-5);
+        assert!((stops.positions[2] - 1.0).abs() < 1e-5);
+        assert!((stops.alphas[0] - 1.0).abs() < 1e-5);
+        assert!(stops.alphas[1].abs() < 1e-5);
+        assert!((stops.alphas[2] - 1.0).abs() < 1e-5);
+        // Radial multi-stop auto-distributed positions.
+        let radial_stops = MaskParams::parse(Some(
+            "radial-gradient(rgba(0,0,0,1), rgba(0,0,0,0.5), transparent)",
+        ));
+        assert_eq!(radial_stops.kind, 2.0);
+        assert_eq!(radial_stops.stop_count, 3);
+        assert!((radial_stops.positions[1] - 0.5).abs() < 1e-4);
+        assert!((radial_stops.alphas[1] - 0.5).abs() < 1e-4);
+        // Conic gradient parses from-angle and stops.
+        let conic = MaskParams::parse(Some(
+            "conic-gradient(from 90deg, black, transparent 50%, black)",
+        ));
+        assert_eq!(conic.kind, 3.0);
+        assert!((conic.angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert_eq!(conic.stop_count, 3);
+        assert!(conic.alphas[1].abs() < 1e-5);
+        // url() masks resolve to image specs (and unresolved url(#id) stays none).
+        assert_eq!(
+            MaskSpec::parse(Some("url(\"mask://half\")")),
+            MaskSpec::Image("mask://half".into())
+        );
+        assert_eq!(MaskSpec::parse(Some("url(#mask)")), MaskSpec::Image("#mask".into()));
+
+        let b = simple_box(
+            1,
+            10.0,
+            20.0,
+            100.0,
+            60.0,
+            BoxKind::Block {
+                bg: Some("#ff0000".into()),
+                gradient: None,
+                radius: 0.0,
+                border: None,
+                shadow: false,
+            },
+        );
+        let ellipse = parse_box_clip_path(Some("ellipse(25% 50% at 50% 50%)"), &b).unwrap();
+        assert_eq!(ellipse.shape[0], 1.0);
+        assert!((ellipse.shape[1] - 25.0).abs() < 1e-4);
+        assert!((ellipse.shape[2] - 30.0).abs() < 1e-4);
+        let poly = parse_box_clip_path(
+            Some("polygon(50% 0%, 100% 100%, 0% 100%)"),
+            &b,
+        )
+        .unwrap();
+        assert_eq!(poly.shape[0], 2.0);
+        assert_eq!(poly.shape[1], 3.0);
+        assert!((poly.rect[0] - 10.0).abs() < 1e-4 && (poly.rect[1] - 20.0).abs() < 1e-4);
+        assert!((poly.rect[2] - 100.0).abs() < 1e-4 && (poly.rect[3] - 60.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn blur_drop_shadow_hue_rotate_multistop_masks_and_shapes_if_adapter_available() {
+        let Some(mut r) = gpu_renderer(400, 340) else { return };
+        let make = |id: u32, x: f32, y: f32, w: f32, h: f32, bg: &str| {
+            simple_box(
+                id,
+                x,
+                y,
+                w,
+                h,
+                BoxKind::Block {
+                    bg: Some(bg.into()),
+                    gradient: None,
+                    radius: 0.0,
+                    border: None,
+                    shadow: false,
+                },
+            )
+        };
+        // 16x1 mask texture: left opaque, right transparent.
+        let mut mask_tex = Vec::new();
+        for x in 0..16 {
+            let a = if x < 8 { 255 } else { 0 };
+            mask_tex.extend_from_slice(&[255, 255, 255, a]);
+        }
+        r.upload_rgba_texture(16, 1, &mask_tex, "mask://half").unwrap();
+
+        let mut scene = crate::scene::Scene::empty(400.0);
+        scene.height = 340.0;
+        scene.background = "#ffffff".into();
+
+        let mut b1 = make(1, 20.0, 20.0, 50.0, 50.0, "#ff0000");
+        b1.filter = Some("blur(6px)".into());
+        scene.boxes.push(b1);
+
+        let mut b2 = make(2, 100.0, 20.0, 50.0, 50.0, "#0000ff");
+        b2.filter = Some("drop-shadow(15px 15px 0px #ffff00)".into());
+        scene.boxes.push(b2);
+
+        let mut b3 = make(3, 200.0, 20.0, 50.0, 50.0, "#ff0000");
+        b3.filter = Some("hue-rotate(120deg)".into());
+        scene.boxes.push(b3);
+
+        let mut b4 = make(4, 280.0, 20.0, 50.0, 50.0, "#ff0000");
+        b4.filter = Some("hue-rotate(120deg) invert(100%)".into());
+        scene.boxes.push(b4);
+
+        let mut b5 = make(5, 20.0, 100.0, 120.0, 50.0, "#0000ff");
+        b5.mask_image = Some("linear-gradient(to right, black 0%, transparent 50%, black 100%)".into());
+        scene.boxes.push(b5);
+
+        let mut b6 = make(6, 160.0, 100.0, 100.0, 50.0, "#00ff00");
+        b6.mask_image = Some("radial-gradient(rgba(0,0,0,1), rgba(0,0,0,0.5), transparent)".into());
+        scene.boxes.push(b6);
+
+        let mut b7 = make(7, 280.0, 100.0, 80.0, 80.0, "#ff0000");
+        b7.mask_image = Some("conic-gradient(from 0deg, black 0%, transparent 50%, black 100%)".into());
+        scene.boxes.push(b7);
+
+        let mut b8 = make(8, 20.0, 200.0, 100.0, 60.0, "#ff00ff");
+        b8.clip_path = Some("ellipse(50% 50% at 50% 50%)".into());
+        scene.boxes.push(b8);
+
+        let mut b9 = make(9, 140.0, 200.0, 100.0, 100.0, "#00ffff");
+        b9.clip_path = Some("polygon(50% 0%, 100% 100%, 0% 100%)".into());
+        scene.boxes.push(b9);
+
+        let mut b10 = make(10, 260.0, 200.0, 100.0, 50.0, "#ffff00");
+        b10.mask_image = Some("url(\"mask://half\")".into());
+        scene.boxes.push(b10);
+
+        // Image box with url() mask exercises the second texture bind group.
+        let mut green_tex = Vec::new();
+        for _ in 0..8 * 8 {
+            green_tex.extend_from_slice(&[0, 200, 0, 255]);
+        }
+        r.upload_rgba_texture(8, 8, &green_tex, "img://green").unwrap();
+        let mut b11 = simple_box(
+            11,
+            260.0,
+            260.0,
+            80.0,
+            60.0,
+            BoxKind::Image { src: "img://green".into(), alt: String::new() },
+        );
+        b11.meta.object_fit = Some("fill".into());
+        b11.mask_image = Some("url(\"mask://half\")".into());
+        scene.boxes.push(b11);
+
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        let rgba = r.last_rgba().unwrap();
+        let px = |x: usize, y: usize| rgba_px(rgba, 400, x, y);
+
+        // Blur: center solid red, edge softened/spread outside original bounds.
+        assert_eq!(px(45, 45), [255, 0, 0, 255]);
+        let blurred_edge = px(17, 45);
+        assert!(
+            blurred_edge[0] > 240 && blurred_edge[1] > 100 && blurred_edge[1] < 245,
+            "blur edge {blurred_edge:?}"
+        );
+        assert_eq!(px(8, 45), [255, 255, 255, 255], "blur bounded margin");
+
+        // Drop shadow: blue box remains, offset yellow silhouette behind it.
+        assert_eq!(px(125, 45), [0, 0, 255, 255]);
+        let shadow = px(160, 80);
+        assert!(
+            shadow[0] > 200 && shadow[1] > 200 && shadow[2] < 60,
+            "drop-shadow {shadow:?}"
+        );
+        assert_eq!(px(170, 95), [255, 255, 255, 255], "outside drop-shadow");
+
+        // hue-rotate(120deg) red -> green; followed by invert -> magenta-ish.
+        let rotated = px(225, 45);
+        assert!(
+            rotated[1] > rotated[0] && rotated[1] > rotated[2] && rotated[1] > 60,
+            "hue-rotate {rotated:?}"
+        );
+        let inverted = px(305, 45);
+        assert!(
+            inverted[0] > inverted[1] && inverted[2] > inverted[1],
+            "hue+invert order {inverted:?}"
+        );
+
+        // 3-stop linear mask: opaque left/right, transparent midpoint.
+        let mask_left = px(25, 125);
+        assert!(mask_left[2] > 240 && mask_left[0] < 35, "mask left {mask_left:?}");
+        let mask_mid = px(80, 125);
+        assert!(
+            mask_mid[0] > 235 && mask_mid[1] > 235 && mask_mid[2] > 235,
+            "mask midpoint transparent {mask_mid:?}"
+        );
+        let mask_right = px(135, 125);
+        assert!(mask_right[2] > 240 && mask_right[0] < 35, "mask right {mask_right:?}");
+
+        // 3-stop radial mask: opaque center, translucent mid, transparent outer.
+        let rad_center = px(210, 125);
+        assert!(rad_center[1] > 240 && rad_center[0] < 15, "radial center {rad_center:?}");
+
+        // Conic mask: top opaque red, bottom transparent white.
+        let conic_top = px(320, 103);
+        assert!(conic_top[0] > 230 && conic_top[1] < 25, "conic top {conic_top:?}");
+        let conic_bottom = px(320, 177);
+        assert!(
+            conic_bottom[0] > 230 && conic_bottom[1] > 230 && conic_bottom[2] > 230,
+            "conic bottom {conic_bottom:?}"
+        );
+
+        // Ellipse clip: center inside, bounding-box corners outside.
+        assert_eq!(px(70, 230), [255, 0, 255, 255], "ellipse inside");
+        assert_eq!(px(25, 205), [255, 255, 255, 255], "ellipse corner outside");
+        assert_eq!(px(115, 205), [255, 255, 255, 255], "ellipse corner outside 2");
+
+        // Polygon clip: triangle bottom center inside, upper corners outside.
+        assert_eq!(px(190, 280), [0, 255, 255, 255], "polygon inside");
+        assert_eq!(px(150, 205), [255, 255, 255, 255], "polygon upper-left outside");
+        assert_eq!(px(230, 205), [255, 255, 255, 255], "polygon upper-right outside");
+
+        // url() image mask: opaque left half, transparent right half.
+        let img_mask_left = px(270, 225);
+        assert!(
+            img_mask_left[0] > 240 && img_mask_left[1] > 240 && img_mask_left[2] < 20,
+            "url mask left {img_mask_left:?}"
+        );
+        let img_mask_right = px(350, 225);
+        assert!(
+            img_mask_right[0] > 240 && img_mask_right[1] > 240 && img_mask_right[2] > 240,
+            "url mask right {img_mask_right:?}"
+        );
+        // Image box masked by url(): left opaque green, right transparent.
+        let masked_img_left = px(270, 285);
+        assert!(
+            masked_img_left[1] > 180 && masked_img_left[0] < 30 && masked_img_left[2] < 30,
+            "masked image left {masked_img_left:?}"
+        );
+        let masked_img_right = px(330, 285);
+        assert!(
+            masked_img_right[0] > 240 && masked_img_right[1] > 240 && masked_img_right[2] > 240,
+            "masked image right {masked_img_right:?}"
+        );
+        r.shutdown();
+    }
+
+    fn available_color_emoji_font_bytes_for_test() -> Option<Vec<u8>> {
+        std::fs::read("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")
+            .ok()
+            .filter(|b| !b.is_empty())
+    }
+
+    #[test]
+    fn per_glyph_fallback_and_color_emoji_render_if_adapter_available() {
+        use crate::text_engine::FontStyle;
+        let Some(mut r) = gpu_renderer(360, 160) else { return };
+        let Some(latin) = available_font_bytes_for_test() else { return };
+        let Some(emoji_bytes) = available_color_emoji_font_bytes_for_test() else {
+            eprintln!("SKIP color emoji render test: NotoColorEmoji.ttf not installed");
+            return;
+        };
+        let mut db = FontDatabase::new();
+        let latin_idx = db
+            .add_font_bytes_with_style(latin, "Latin", 0, 400, FontStyle::Normal)
+            .unwrap();
+        let emoji_idx = db
+            .add_font_bytes_with_style(emoji_bytes, "Emoji", 0, 400, FontStyle::Normal)
+            .unwrap();
+        r.set_font_database(db).unwrap();
+
+        let text_box = simple_box(
+            1,
+            10.0,
+            10.0,
+            340.0,
+            140.0,
+            BoxKind::Text {
+                text: "A😀".into(),
+                font_size: 58.0,
+                bold: false,
+                color: "#000000".into(),
+                bg: None,
+                align: "left".into(),
+                href: None,
+                nowrap: true,
+                italic: false,
+                underline: false,
+                strike: false,
+                white_space: "nowrap".into(),
+                line_clamp: None,
+                ellipsis: false,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
+                font_family: "Emoji".into(),
+                radius: 0.0,
+            },
+        );
+        let mut scene = crate::scene::Scene::empty(360.0);
+        scene.height = 160.0;
+        scene.background = "#ffffff".into();
+        scene.boxes.push(text_box);
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        let prepared = r.prepare_text_layout(&dl).unwrap();
+        let glyphs: Vec<_> = prepared
+            .get(&1)
+            .unwrap()
+            .lines
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .collect();
+        let a = glyphs.iter().find(|g| g.glyph.cluster == 0).expect("A glyph");
+        assert_eq!(a.glyph.font_index, latin_idx, "ASCII falls back to Latin face");
+        assert!(!a.color);
+        let emoji = glyphs
+            .iter()
+            .find(|g| g.glyph.font_index == emoji_idx && g.glyph.glyph_id != 0)
+            .expect("emoji glyph uses Emoji face");
+        assert!(emoji.color, "emoji glyph should use color bitmap path");
+
+        let stats = r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        assert!(stats.textures_used >= 2, "mono + color atlas textures used");
+        assert!(r.texture_count() >= 2);
+        let rgba = r.last_rgba().unwrap();
+        let mut dark = 0usize;
+        let mut colored = 0usize;
+        for y in 10..150 {
+            for x in 10..350 {
+                let [red, green, blue, _] = rgba_px(rgba, 360, x, y);
+                if red < 100 && green < 100 && blue < 100 {
+                    dark += 1;
+                }
+                let maxc = red.max(green).max(blue) as i32;
+                let minc = red.min(green).min(blue) as i32;
+                if maxc - minc > 40 {
+                    colored += 1;
+                }
+            }
+        }
+        assert!(dark > 20, "expected black 'A' glyph pixels, got {dark}");
+        assert!(colored > 20, "expected colored emoji pixels, got {colored}");
         r.shutdown();
     }
 

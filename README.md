@@ -26,7 +26,8 @@ Rust crate `rust_browser_engine` (cdylib + rlib)
   src/js/mod.rs        Boa-primary script orchestration/queues/content realms
   src/js/boa_runtime.rs Boa 0.22 DOM/BOM/Web APIs (Fetch/XHR/URL/observers/
                        CSSOM/custom elements/Canvas/WebGL/WebGPU recording/
-                       WASM core interpreter/MSE-EME-Worker-SW queues)
+                       WASM core + v128 SIMD interpreter, OfflineAudio PCM
+                       graph, MSE-EME-Worker-SW queues)
   src/scene.rs         Scene JSON + compact versioned binary scene codec
   src/display_list.rs  Phase 1 typed renderer-independent DisplayList
   src/renderer.rs      Renderer lifecycle trait + FlutterSceneBackend adapter
@@ -116,18 +117,20 @@ conformance evidence.
   renders SDF rounded rects/borders, gradients, shadows, opacity/blend modes,
   nested clips, transforms, triangle/basic SVG shapes and full SVG `path`
   tessellation (`path_tessellator`), RGBA textures with `image_cache`
-  PNG/JPEG/WebP/GIF decoding (`upload_encoded_image`), CSS color filters
-  (`grayscale`/`sepia`/`saturate`/`invert`/`brightness`/`contrast`/`opacity`),
-  linear/radial gradient masks, `clip-path` `inset()`/`circle()`, and native
-  glyph-atlas text via `text_engine` (`set_font_database`/`load_system_fonts`)
-  with multi-face family/weight/style matching and fallback, batching/caps/
-  resize/device-loss recovery. Verified by 15 renderer unit tests (including
-  pixel tests for filters/masks/clip-path, text face selection, paths/images)
-  + 7 text-engine tests + 3 integration tests and `--scene integrated` release
-  probe on the lavapipe CPU adapter. Remaining: per-glyph fallback/Bengali and
-  color/emoji glyphs, blur/drop-shadow/hue-rotate filters, multi-stop/url/conic
-  masks, polygon/ellipse clip-path, isolated group layers/backdrop-filter and
-  platform surface presentation.
+  PNG/JPEG/WebP/GIF decoding (`upload_encoded_image`), composable CSS color
+  filters (`grayscale`/`sepia`/`saturate`/`invert`/`brightness`/`contrast`/
+  `opacity`/`hue-rotate` plus approximated `blur`/`drop-shadow`), multi-stop
+  linear/radial and conic gradient masks with `url()` mask images, `clip-path`
+  `inset()`/`circle()`/`ellipse()`/`polygon()`, and native glyph-atlas text via
+  `text_engine` (`set_font_database`/`load_system_fonts`) with multi-face
+  family/weight/style matching, per-glyph fallback chains and CBDT/CBLC color
+  bitmap glyphs, batching/caps/resize/device-loss recovery. Verified by 18
+  renderer unit tests (including pixel tests for filters/masks/clip-path,
+  fallback/color-emoji text, paths/images) + 8 text-engine tests + 4
+  integration tests and `--scene integrated` release probe on the lavapipe CPU
+  adapter. Remaining: COLR/CPAL color fonts, true offscreen Gaussian blur,
+  arbitrary-alpha drop-shadow, masks on text/SVG, isolated group layers/
+  backdrop-filter and platform surface presentation.
 - Phase 3 Linux readback-to-`FlPixelBufferTexture` plugin passes 178 static
   checks (not live-tested on X11/Wayland, not zero-copy, not wired into
   `HomePage`); Phase 4 `LayoutCache` revision/dirty tracking has 5 passing
@@ -151,8 +154,9 @@ conformance evidence.
   sealed), hardware media surfaces, Windows/Android host builds and on-device
   accessibility audit remain external/unverified.
 - The wgpu path is offscreen CPU-adapter proof (offscreen readback dominates
-  frame time); text/path/image integration now includes multi-face
-  family/weight/style matching, basic CSS color filters, gradient masks and
-  inset/circle clip-path, but lacks per-glyph fallback, color emoji/subpixel
-  glyphs, advanced filters/masks, isolated layers and live platform surfaces.
-  It is not production GPU rendering or a Chromium/Gecko competitor yet.
+  frame time); text/path/image integration includes multi-face matching,
+  per-glyph fallback, CBDT/COLOR bitmap emoji, color/blur/drop-shadow/hue-rotate
+  filters, gradient/conic/url masks and inset/circle/ellipse/polygon clip-path,
+  but lacks COLR vector color fonts, true offscreen Gaussian blur, isolated
+  layers/backdrop-filter and live platform surfaces. It is not production GPU
+  rendering or a Chromium/Gecko competitor yet.
