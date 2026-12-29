@@ -1398,6 +1398,33 @@ impl ImportMap {
 struct WebModuleLoader {
     modules: Rc<RefCell<HashMap<String, String>>>,
     import_map: Rc<RefCell<ImportMap>>,
+    /// Parsed module cache keyed by resolved URL + kind. Required by the
+    /// ECMAScript host hooks: repeated loads of the same specifier (and in
+    /// particular circular/self imports) MUST return the same Module record,
+    /// otherwise Boa's graph loader never detects the cycle. The source text
+    /// is stored alongside the module so updating a module's source (via
+    /// engine_add_module/tests) reparses instead of returning stale code.
+    cache: RefCell<HashMap<String, (String, Module)>>,
+}
+
+impl WebModuleLoader {
+    fn cache_key(url: &str, json: bool) -> String {
+        format!("{}|{}", if json { "json" } else { "js" }, url)
+    }
+
+    fn cached(&self, url: &str, json: bool, source: &str) -> Option<Module> {
+        self.cache
+            .borrow()
+            .get(&Self::cache_key(url, json))
+            .filter(|(saved, _)| saved == source)
+            .map(|(_, module)| module.clone())
+    }
+
+    fn store(&self, url: &str, json: bool, source: String, module: Module) {
+        self.cache
+            .borrow_mut()
+            .insert(Self::cache_key(url, json), (source, module));
+    }
 }
 
 impl ModuleLoader for WebModuleLoader {
@@ -1414,17 +1441,6 @@ impl ModuleLoader for WebModuleLoader {
             .unwrap_or_default();
         let mapped = self.import_map.borrow().resolve(&base, &spec);
         let url = mapped.unwrap_or_else(|| resolve_module_url(&base, &spec));
-        let source = {
-            let modules = self.modules.borrow();
-            modules
-                .get(&url)
-                .cloned()
-                .or_else(|| modules.get(&spec).cloned())
-        }
-        .ok_or_else(|| {
-                JsNativeError::typ().with_message(format!("ES module not found: {url}"))
-            })?;
-        let mut ctx = context.borrow_mut();
         let attr_json = request
             .get_attribute("type")
             .map(|v| v.to_std_string_escaped().eq_ignore_ascii_case("json"))
@@ -1436,12 +1452,32 @@ impl ModuleLoader for WebModuleLoader {
             .split('?')
             .next()
             .unwrap_or(&url);
-        if attr_json || clean_url.ends_with(".json") {
-            return Module::parse_json(js_string!(source.as_str()), &mut ctx);
+        let is_json = attr_json || clean_url.ends_with(".json");
+        let source = {
+            let modules = self.modules.borrow();
+            modules
+                .get(&url)
+                .cloned()
+                .or_else(|| modules.get(&spec).cloned())
         }
-        let path_buf = PathBuf::from(&url);
-        let parsed = Source::from_bytes(source.as_str()).with_path(&path_buf);
-        Module::parse(parsed, None, &mut ctx)
+        .ok_or_else(|| {
+                JsNativeError::typ().with_message(format!("ES module not found: {url}"))
+            })?;
+        if let Some(module) = self.cached(&url, is_json, &source) {
+            return Ok(module);
+        }
+        let module = {
+            let mut ctx = context.borrow_mut();
+            if is_json {
+                Module::parse_json(js_string!(source.as_str()), &mut ctx)?
+            } else {
+                let path_buf = PathBuf::from(&url);
+                let parsed = Source::from_bytes(source.as_str()).with_path(&path_buf);
+                Module::parse(parsed, None, &mut ctx)?
+            }
+        };
+        self.store(&url, is_json, source, module.clone());
+        Ok(module)
     }
 
     fn init_import_meta(
@@ -1548,15 +1584,37 @@ fn rb_run_module(_this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         }
         return Ok(JsValue::undefined());
     };
-    let path_buf = PathBuf::from(&url);
-    let parsed = Source::from_bytes(source.as_str()).with_path(&path_buf);
-    let module = match Module::parse(parsed, None, context) {
-        Ok(m) => m,
-        Err(e) => {
-            if let Some(shared) = shared(context) {
-                shared.0.borrow_mut().logs.push(format!("ERROR module parse {url}: {e}"));
+    let loader = context.downcast_module_loader::<WebModuleLoader>();
+    let module = if let Some(loader) = &loader {
+        if let Some(cached) = loader.cached(&url, false, &source) {
+            cached
+        } else {
+            let path_buf = PathBuf::from(&url);
+            let parsed = Source::from_bytes(source.as_str()).with_path(&path_buf);
+            match Module::parse(parsed, None, context) {
+                Ok(m) => {
+                    loader.store(&url, false, source.clone(), m.clone());
+                    m
+                }
+                Err(e) => {
+                    if let Some(shared) = shared(context) {
+                        shared.0.borrow_mut().logs.push(format!("ERROR module parse {url}: {e}"));
+                    }
+                    return Ok(JsValue::undefined());
+                }
             }
-            return Ok(JsValue::undefined());
+        }
+    } else {
+        let path_buf = PathBuf::from(&url);
+        let parsed = Source::from_bytes(source.as_str()).with_path(&path_buf);
+        match Module::parse(parsed, None, context) {
+            Ok(m) => m,
+            Err(e) => {
+                if let Some(shared) = shared(context) {
+                    shared.0.borrow_mut().logs.push(format!("ERROR module parse {url}: {e}"));
+                }
+                return Ok(JsValue::undefined());
+            }
         }
     };
     let promise = module.load_link_evaluate(context);
@@ -22804,6 +22862,7 @@ impl BoaRealmInner {
         let loader = Rc::new(WebModuleLoader {
             modules: modules.clone(),
             import_map: import_map.clone(),
+            cache: RefCell::new(HashMap::new()),
         });
         let mut context = Context::builder()
             .module_loader(loader)
@@ -24794,6 +24853,43 @@ mod tests {
                 .id,
         );
         assert_eq!(out, "module:from-dep", "logs={:?}", host.logs);
+    }
+
+    #[test]
+    fn boa_es_module_circular_and_self_imports_terminate() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><body><div id=\"out\">old</div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        host.modules.insert(
+            "https://example.test/self.js".into(),
+            "import * as self from './self.js'; window.__selfOk = typeof self; export const value = 7;".into(),
+        );
+        host.modules.insert(
+            "https://example.test/a.js".into(),
+            "import { b } from './b.js'; export const a = 'A' + b; window.__cycleA = a;".into(),
+        );
+        host.modules.insert(
+            "https://example.test/b.js".into(),
+            "import { a } from './a.js'; export const b = 'B'; export function readA() { return a; } window.__cycleB = typeof readA;".into(),
+        );
+        let res = run_modern_script(
+            doc.clone(),
+            "https://example.test/",
+            &mut host,
+            "window.__rb_importModule(`https://example.test/self.js`); window.__rb_importModule(`https://example.test/a.js`);",
+        );
+        assert!(res.is_ok(), "res={res:?} logs={:?}", host.logs);
+        let out = run_modern_script(
+            doc.clone(),
+            "https://example.test/",
+            &mut host,
+            "JSON.stringify({ self: window.__selfOk, a: window.__cycleA, b: window.__cycleB })",
+        )
+        .unwrap();
+        assert!(out.contains("\"self\":\"object\""), "out={out} logs={:?}", host.logs);
+        assert!(out.contains("\"a\":\"AB\""), "out={out} logs={:?}", host.logs);
+        assert!(out.contains("\"b\":\"function\""), "out={out} logs={:?}", host.logs);
     }
 
     #[test]

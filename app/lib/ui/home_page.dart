@@ -7330,17 +7330,21 @@ class _PageView extends StatelessWidget {
     if (maskRaw != null &&
         maskRaw.trim().isNotEmpty &&
         maskRaw.trim().toLowerCase() != 'none') {
+      // Capture the inner widget before reassigning `out`; otherwise the
+      // LayoutBuilder closure would return the LayoutBuilder itself and recurse
+      // until stack overflow (for example on pages with mask-image icons).
+      final inner = out;
       out = LayoutBuilder(
         builder: (context, constraints) {
           final w = constraints.hasBoundedWidth ? constraints.maxWidth : b.w;
           final h = constraints.hasBoundedHeight ? constraints.maxHeight : b.h;
           final paint = _buildMaskPaint(maskRaw, Rect.fromLTWH(0, 0, w, h));
           final shader = paint?.shader;
-          if (shader == null) return out;
+          if (shader == null) return inner;
           return ShaderMask(
             blendMode: BlendMode.dstIn,
             shaderCallback: (_) => shader,
-            child: out,
+            child: inner,
           );
         },
       );

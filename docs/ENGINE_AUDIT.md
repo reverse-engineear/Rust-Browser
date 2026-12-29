@@ -26,17 +26,25 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   0.0209/0.0294/0.0068); Linux sandbox demo pass; CDM static checks 155;
   WebView static checks 378; MSE static checks 325; GPU surface Linux static
   checks 178; keystore static checks pass.
-- Live smoke (2026-12-29 latest, release engine, network-dependent): 13 of 16
+- Live smoke (2026-12-29 latest, release engine, network-dependent): 14 of 16
   sites returned HTTP 200 and rendered non-empty scenes (example.com, Hacker
-  News, Wikipedia, GitHub, Google, Bing, DuckDuckGo HTML, Python.org, BBC,
-  rust-lang.org, Node.js, Lobsters, httpbin). W3C and old.reddit returned HTTP
-  403 challenge/blocked bodies (rendered error pages, boxes=0..16). MDN
-  fetched (118 KB HTML, 57 KB CSS) and laid out without modules, but executing
-  its 50 KB `index.*.js` module bundle hangs the Boa interpreter (timeout
-  instead of crash); module-free layouts complete in ~0.2 s. Google/BBC
-  emitted non-fatal JS errors (`structuredClone` missing / callable TypeError).
-  Fixed during this run: Unicode-safe `!important` trimming (GitHub CSS
-  panic) and a 32 MiB Boa worker stack for deep real-world bundles.
+  News, Wikipedia, GitHub, Google, Bing, DuckDuckGo HTML, Python.org, MDN,
+  BBC, rust-lang.org, Node.js, Lobsters, httpbin). W3C and old.reddit returned
+  HTTP 403 challenge/blocked bodies (rendered error pages, boxes=0..16;
+  confirmed with curl under the same proxy/IP, so remote policy rather than
+  engine parsing). Google/BBC emitted non-fatal JS errors (`structuredClone`
+  missing / callable TypeError).
+- Fixes during this run: Unicode-safe `!important` trimming (GitHub CSS
+  panic); 32 MiB Boa worker stack for deep real-world bundles; Boa module
+  loader cache keyed by resolved URL/kind/source so circular/self imports
+  terminate (MDN's 50 KB `index.*.js` self-import now renders 156 boxes in
+  ~1.1 s fetch + ~0.3 s layout); Flutter `_tfed` mask-image builder captured
+  the inner widget instead of returning its own LayoutBuilder (MDN's mask
+  icons previously caused widget-layout stack overflow in the GUI); SVG 2D
+  affine transform converted from 6 values to the 4x4 column-major matrix
+  required by Canvas.transform. GUI verified with MDN, example.com and
+  Wikipedia screenshots; added SVG transform and circular-module regression
+  tests.
 - Linux desktop GUI (2026-12-29): built the Flutter Linux release bundle
   (`flutter build linux --release`) using a locally extracted toolchain/sysroot
   (cmake/ninja/pkg-config + GTK3 dev headers; g++ clang shim), staged
