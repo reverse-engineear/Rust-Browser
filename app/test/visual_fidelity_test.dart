@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -293,6 +294,48 @@ void main() {
       );
       expect(xTiles.length, 3);
       expect(xTiles.first.top, 30);
+    });
+
+    test('ScenePainter paints SVG shapes with 2D affine transforms', () {
+      final scene = EngineScene(
+        width: 100,
+        height: 100,
+        background: '#ffffff',
+        boxes: [
+          SceneBox(
+            id: 1,
+            kind: 'svg',
+            x: 5,
+            y: 5,
+            w: 40,
+            h: 40,
+            viewBox: const [0, 0, 10, 10],
+            svgShapes: const [
+              {
+                't': 'rect',
+                'x': 0,
+                'y': 0,
+                'w': 4,
+                'h': 4,
+                'fill': '#ff0000',
+                'tf': [1.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+              },
+              {
+                't': 'path',
+                'd': 'M0 0 L5 5',
+                'stroke': '#00ff00',
+                'sw': 1.0,
+                'tf': [0.866, 0.5, -0.5, 0.866, 0.0, 0.0],
+              },
+            ],
+          ),
+        ],
+      );
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final painter = ScenePainter(scene);
+      expect(() => painter.paint(canvas, const Size(100, 100)), returnsNormally);
+      recorder.endRecording();
     });
 
     test('boxRRect uses per-corner radii when provided', () {

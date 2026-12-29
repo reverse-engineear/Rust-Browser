@@ -37,6 +37,15 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   emitted non-fatal JS errors (`structuredClone` missing / callable TypeError).
   Fixed during this run: Unicode-safe `!important` trimming (GitHub CSS
   panic) and a 32 MiB Boa worker stack for deep real-world bundles.
+- Linux desktop GUI (2026-12-29): built the Flutter Linux release bundle
+  (`flutter build linux --release`) using a locally extracted toolchain/sysroot
+  (cmake/ninja/pkg-config + GTK3 dev headers; g++ clang shim), staged
+  `libwebengine.so`, launched the bundle under Xorg `:0.0`, and verified live
+  GUI rendering for `https://example.com/` and `https://en.wikipedia.org/wiki/Web_browser`
+  via screenshots. Fixed `ScenePainter._paintSvgBox` passing a 6-entry 2D SVG
+  affine directly to `Canvas.transform` (requires 4x4/16 entries), which had
+  crashed painting pages containing inline SVG transforms; added a regression
+  test in `visual_fidelity_test.dart`.
 - Important caveat: these are project tests, not upstream WPT/Test262
   conformance or side-by-side Chromium/Firefox benchmarks.
 

@@ -11661,8 +11661,16 @@ class ScenePainter extends CustomPainter {
     canvas.translate(-b.viewBox[0], -b.viewBox[1]);
     for (final d in drawables) {
       if (d.tf != null && d.tf!.length == 6) {
+        final t = d.tf!;
         canvas.save();
-        canvas.transform(Float64List.fromList(d.tf!));
+        // Rust SVG shapes carry a 2D affine [a,b,c,d,e,f]; Canvas.transform
+        // requires a 4x4 matrix in column-major order.
+        canvas.transform(Float64List.fromList([
+          t[0], t[1], 0, 0,
+          t[2], t[3], 0, 0,
+          0, 0, 1, 0,
+          t[4], t[5], 0, 1,
+        ]));
         if (d.fill != null) canvas.drawPath(d.path, d.fill!);
         if (d.stroke != null) canvas.drawPath(d.path, d.stroke!);
         canvas.restore();
