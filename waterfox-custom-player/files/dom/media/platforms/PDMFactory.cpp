@@ -542,7 +542,7 @@ static already_AddRefed<PlatformDecoderModule> CreateFFmpegDecoderModule() {
   if (!ffmpeg) {
     return nullptr;
   }
-  if (StaticPrefs::media_waterfox_custom_player_enabled()) {
+  if (StaticPrefs::media_waterfox_custom_player_engine_enabled()) {
     MOZ_LOG_FMT(sPDMLog, LogLevel::Debug,
                 "PDMFactory: wrapping FFmpeg decoder module with "
                 "WaterfoxCustomPlayer");

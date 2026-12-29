@@ -1,6 +1,10 @@
 # Waterfox Custom Player Engine (source-level, no extension bridge)
 
-Status: milestone 1 complete on branch `waterfox-custom-player` (engine selection wrapper + Rust player crate). Next: Gecko MediaDataDecoder bridge and shared-memory frame transport.
+Status: milestones 1-2 + source-level custom UI complete on branch
+`waterfox-custom-player`. The UI uses Waterfox's native Gecko media engine
+(decoder/MSE/EME/CDM/hardware decode). The Rust engine path remains opt-in
+behind `media.waterfox.custom-player.engine.enabled` (default false) and is
+kept as a sidecar/experimental decoder backend.
 
 ## Goal
 
@@ -34,7 +38,7 @@ An engine-level replacement hooks these C++/JS platform layers. It does not use
 
 ### Phase 1 — Engine selection hook (this milestone)
 
-- Pref `media.waterfox.custom-player.enabled` in
+- Pref `media.waterfox.custom-player.engine.enabled` (default false) in
   `modules/libpref/init/StaticPrefList.yaml`.
 - `dom/media/platforms/customplayer/CustomPlayerDecoderModule.{h,cpp}`:
   a `PlatformDecoderModule` that owns the custom engine bridge. Milestone 1
@@ -64,13 +68,22 @@ An engine-level replacement hooks these C++/JS platform layers. It does not use
 - Route output frames into `VideoFrameContainer`/compositor or a dedicated
   custom player surface.
 
-### Phase 4 — Forced custom player UI
+### Phase 4 — Forced custom player UI (implemented source-level)
 
-- Replace/augment `toolkit/content/widgets/videocontrols.js` UA widget and CSS
-  with the custom player UI (seek, speed, ±10s, PiP, fullscreen, recording).
-- Force custom presentation for elements using browser controls without an
-  extension; site-provided custom JS players (e.g. YouTube) require either a
-  browser-level overlay actor or MSE/DOM interception.
+- Added `WaterfoxCustomPlayerImplWidget` to
+  `toolkit/content/widgets/videocontrols.js` and styles in
+  `toolkit/themes/shared/media/waterfox-player.css` (packaged in
+  minimal-toolkit.jar).
+- Enabled via `media.waterfox.custom-player.ui.enabled` (default true, forwarded
+  to UAWidgetsChild): every `<video>` uses the custom overlay regardless of the
+  page's `controls` attribute; audio keeps existing controls.
+- UC/ReVanced-style overlay: center big play/pause with ±10s buttons, double-tap
+  left/right seek, double-tap center fullscreen, buffered/seek bar with
+  progress, time display, row controls (±10s, mute, volume, speed menu
+  0.5x-2x, PiP, fullscreen), auto-hide 2.2s while playing, toast for skips.
+- Browser UA widget / source code only (no WebExtension/content-script bridge).
+- Site-provided custom JS players (e.g. YouTube) still may draw their own
+  overlays on top unless intercepted at browser actor/MSE level.
 - Protected EME content keeps using licensed Gecko CDM/GMP; FFmpeg alone cannot
   replace Widevine/FairPlay/PlayReady decryption.
 

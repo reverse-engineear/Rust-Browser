@@ -1,7 +1,7 @@
-From 264745afe682d348f660c680e5850705715fac80 Mon Sep 17 00:00:00 2001
-From: OpenCode <opencode@users.noreply.github.com>
+From 6c3cdc4707bfeab6731a77e020c04576822a3374 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/2] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 1/4] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4824,10 +4824,10 @@ index cc10d67278..e2ef04e405 100644
 2.43.0
 
 
-From 4491e8cc37bc840be9d8d0c767f85a3de47df10f Mon Sep 17 00:00:00 2001
-From: OpenCode <opencode@users.noreply.github.com>
+From a19de3f21669981fdac81f250ccbc746591c5f04 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/2] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 2/4] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6655,6 +6655,866 @@ index 0000000000..d05105efad
 +    assert!(!c_string(waterfox_custom_player_last_error(player)).is_empty());
 +    waterfox_custom_player_destroy(player);
 +}
+-- 
+2.43.0
+
+
+From 43aa90b99d0e9a073484c17286c5842dad17782f Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Tue, 29 Dec 2026 18:33:10 +0000
+Subject: [PATCH 3/4] Add UC/ReVanced-style source-level custom video player UI
+ for Waterfox
+
+---
+ docs/custom-player-engine.md                  |  25 +-
+ modules/libpref/init/StaticPrefList.yaml      |   2 +-
+ toolkit/actors/UAWidgetsChild.sys.mjs         |   1 +
+ toolkit/content/widgets/videocontrols.js      | 352 +++++++++++++++++-
+ .../themes/shared/media/waterfox-player.css   | 235 ++++++++++++
+ .../themes/shared/minimal-toolkit.jar.inc.mn  |   1 +
+ 6 files changed, 606 insertions(+), 10 deletions(-)
+ create mode 100644 toolkit/themes/shared/media/waterfox-player.css
+
+diff --git a/docs/custom-player-engine.md b/docs/custom-player-engine.md
+index 5b74b71e23..faa5fca471 100644
+--- a/docs/custom-player-engine.md
++++ b/docs/custom-player-engine.md
+@@ -1,6 +1,6 @@
+ # Waterfox Custom Player Engine (source-level, no extension bridge)
+ 
+-Status: milestone 1 complete on branch `waterfox-custom-player` (engine selection wrapper + Rust player crate). Next: Gecko MediaDataDecoder bridge and shared-memory frame transport.
++Status: milestones 1-2 + source-level custom UI complete on branch `waterfox-custom-player` (engine selection wrapper, Rust FFI/frame ring, MediaDataDecoder adapter wrapper, UC/ReVanced-style UA video controls). Next: wire Rust FFI into the adapter decoder and realize frames as Gecko VideoData.
+ 
+ ## Goal
+ 
+@@ -64,13 +64,22 @@ An engine-level replacement hooks these C++/JS platform layers. It does not use
+ - Route output frames into `VideoFrameContainer`/compositor or a dedicated
+   custom player surface.
+ 
+-### Phase 4 — Forced custom player UI
+-
+-- Replace/augment `toolkit/content/widgets/videocontrols.js` UA widget and CSS
+-  with the custom player UI (seek, speed, ±10s, PiP, fullscreen, recording).
+-- Force custom presentation for elements using browser controls without an
+-  extension; site-provided custom JS players (e.g. YouTube) require either a
+-  browser-level overlay actor or MSE/DOM interception.
++### Phase 4 — Forced custom player UI (implemented source-level)
++
++- Added `WaterfoxCustomPlayerImplWidget` to
++  `toolkit/content/widgets/videocontrols.js` and styles in
++  `toolkit/themes/shared/media/waterfox-player.css` (packaged in
++  minimal-toolkit.jar).
++- Enabled via `media.waterfox.custom-player.enabled` (default true, forwarded
++  to UAWidgetsChild): every `<video>` uses the custom overlay regardless of the
++  page's `controls` attribute; audio keeps existing controls.
++- UC/ReVanced-style overlay: center big play/pause with ±10s buttons, double-tap
++  left/right seek, double-tap center fullscreen, buffered/seek bar with
++  progress, time display, row controls (±10s, mute, volume, speed menu
++  0.5x-2x, PiP, fullscreen), auto-hide 2.2s while playing, toast for skips.
++- Browser UA widget / source code only (no WebExtension/content-script bridge).
++- Site-provided custom JS players (e.g. YouTube) still may draw their own
++  overlays on top unless intercepted at browser actor/MSE level.
+ - Protected EME content keeps using licensed Gecko CDM/GMP; FFmpeg alone cannot
+   replace Widevine/FairPlay/PlayReady decryption.
+ 
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index e2ef04e405..293fdcdfd6 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -12337,7 +12337,7 @@
+ # wrapped module until the custom backend is implemented.
+ - name: media.waterfox.custom-player.enabled
+   type: RelaxedAtomicBool
+-  value: false
++  value: true
+   mirror: always
+ 
+ # Specifies whether the PDMFactory can create a test decoder that just outputs
+diff --git a/toolkit/actors/UAWidgetsChild.sys.mjs b/toolkit/actors/UAWidgetsChild.sys.mjs
+index e4e56dd7e5..16ebaa7a1b 100644
+--- a/toolkit/actors/UAWidgetsChild.sys.mjs
++++ b/toolkit/actors/UAWidgetsChild.sys.mjs
+@@ -82,6 +82,7 @@ export class UAWidgetsChild extends JSWindowActorChild {
+         uri = "chrome://global/content/elements/videocontrols.js";
+         widgetName = "VideoControlsWidget";
+         prefKeys = [
++          "media.waterfox.custom-player.enabled",
+           "media.videocontrols.picture-in-picture.enabled",
+           "media.videocontrols.picture-in-picture.video-toggle.enabled",
+           "media.videocontrols.picture-in-picture.video-toggle.always-show",
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index cec4a857c6..7a294de114 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -47,7 +47,14 @@ this.VideoControlsWidget = class {
+   switchImpl() {
+     let newImpl;
+     let pageURI = this.document.documentURI;
+-    if (this.element.controls) {
++    if (
++      this.element.localName == "video" &&
++      this.prefs["media.waterfox.custom-player.enabled"]
++    ) {
++      // Engine/browser-level custom player UI: shown for every <video>
++      // regardless of the page's `controls` attribute (no extension bridge).
++      newImpl = WaterfoxCustomPlayerImplWidget;
++    } else if (this.element.controls) {
+       newImpl = VideoControlsImplWidget;
+     } else if (this.isMobile) {
+       newImpl = NoControlsMobileImplWidget;
+@@ -99,6 +106,10 @@ this.VideoControlsWidget = class {
+   onPrefChange(prefName, prefValue) {
+     this.prefs[prefName] = prefValue;
+ 
++    if (prefName == "media.waterfox.custom-player.enabled") {
++      this.switchImpl();
++      return;
++    }
+     if (!this.impl) {
+       return;
+     }
+@@ -2897,6 +2908,345 @@ this.VideoControlsImplWidget = class {
+   }
+ };
+ 
++// Source-level UC/ReVanced-style custom player UI for Waterfox.
++// This UA widget is browser chrome (no extension/content-script bridge) and,
++// when media.waterfox.custom-player.enabled is true, is used for every <video>.
++this.WaterfoxCustomPlayerImplWidget = class {
++  constructor(shadowRoot, prefs) {
++    this.shadowRoot = shadowRoot;
++    this.prefs = prefs;
++    this.element = shadowRoot.host;
++    this.document = this.element.ownerDocument;
++    this.window = this.document.defaultView;
++    this._listeners = [];
++    this._hideTimer = null;
++    this._toastTimer = null;
++    this._draggingSeek = false;
++    this._rate = 1;
++  }
++
++  _on(target, type, fn, opts) {
++    if (!target) return;
++    target.addEventListener(type, fn, opts);
++    this._listeners.push([target, type, fn, opts]);
++  }
++
++  onsetup(direction) {
++    this.generateContent();
++    this.shadowRoot.firstElementChild.setAttribute("localedir", direction);
++    this._init();
++  }
++
++  generateContent() {
++    const parser = new this.window.DOMParser();
++    const parserDoc = parser.parseFromSafeString(
++      `<div class="videocontrols wfx-player" xmlns="http://www.w3.org/1999/xhtml" role="none">
++        <link rel="stylesheet" href="chrome://global/skin/media/videocontrols.css" />
++        <link rel="stylesheet" href="chrome://global/skin/media/waterfox-player.css" />
++        <div class="wfx-hit" id="wfxHit" aria-hidden="true"></div>
++        <div class="wfx-ui" id="wfxUi">
++          <div class="wfx-gradient-top"></div>
++          <div class="wfx-gradient-bottom"></div>
++          <div class="wfx-toast" id="wfxToast" hidden="true"></div>
++          <div class="wfx-center" id="wfxCenter">
++            <button class="wfx-round wfx-skip wfx-back" id="wfxBack" title="Back 10 seconds" aria-label="Back 10 seconds">-10s</button>
++            <button class="wfx-round wfx-big-play" id="wfxBigPlay" title="Play" aria-label="Play"></button>
++            <button class="wfx-round wfx-skip wfx-fwd" id="wfxFwd" title="Forward 10 seconds" aria-label="Forward 10 seconds">+10s</button>
++          </div>
++          <div class="wfx-bottom" id="wfxBottom">
++            <input type="range" class="wfx-seek" id="wfxSeek" min="0" max="100" step="0.05" value="0" aria-label="Seek" />
++            <div class="wfx-row">
++              <button class="wfx-icon wfx-small-play" id="wfxPlay" title="Play" aria-label="Play"></button>
++              <button class="wfx-text-btn" id="wfxRowBack" title="Back 10 seconds" aria-label="Back 10 seconds">-10s</button>
++              <button class="wfx-text-btn" id="wfxRowFwd" title="Forward 10 seconds" aria-label="Forward 10 seconds">+10s</button>
++              <span class="wfx-time" id="wfxTime">0:00 / 0:00</span>
++              <span class="wfx-spacer"></span>
++              <button class="wfx-icon wfx-mute" id="wfxMute" title="Mute" aria-label="Mute"></button>
++              <input type="range" class="wfx-volume" id="wfxVolume" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
++              <div class="wfx-menu-wrap">
++                <button class="wfx-text-btn wfx-speed" id="wfxSpeed" title="Playback speed" aria-label="Playback speed">1x</button>
++                <div class="wfx-speed-menu" id="wfxSpeedMenu" hidden="true">
++                  <button class="wfx-speed-item" data-rate="0.5">0.5x</button>
++                  <button class="wfx-speed-item" data-rate="0.75">0.75x</button>
++                  <button class="wfx-speed-item" data-rate="1">1x</button>
++                  <button class="wfx-speed-item" data-rate="1.25">1.25x</button>
++                  <button class="wfx-speed-item" data-rate="1.5">1.5x</button>
++                  <button class="wfx-speed-item" data-rate="2">2x</button>
++                </div>
++              </div>
++              <button class="wfx-text-btn wfx-pip" id="wfxPip" title="Picture-in-picture" aria-label="Picture-in-picture">PiP</button>
++              <button class="wfx-icon wfx-fullscreen" id="wfxFullscreen" title="Fullscreen" aria-label="Fullscreen"></button>
++            </div>
++          </div>
++        </div>
++      </div>`,
++      "application/xml"
++    );
++    this.shadowRoot.importNodeAndAppendChildAt(
++      this.shadowRoot,
++      parserDoc.documentElement,
++      true
++    );
++  }
++
++  _init() {
++    const root = this.shadowRoot;
++    this.root = root.firstElementChild;
++    this.video = this.element;
++    this.hit = root.getElementById("wfxHit");
++    this.ui = root.getElementById("wfxUi");
++    this.toast = root.getElementById("wfxToast");
++    this.bigPlay = root.getElementById("wfxBigPlay");
++    this.play = root.getElementById("wfxPlay");
++    this.back = root.getElementById("wfxBack");
++    this.fwd = root.getElementById("wfxFwd");
++    this.rowBack = root.getElementById("wfxRowBack");
++    this.rowFwd = root.getElementById("wfxRowFwd");
++    this.seek = root.getElementById("wfxSeek");
++    this.time = root.getElementById("wfxTime");
++    this.mute = root.getElementById("wfxMute");
++    this.volume = root.getElementById("wfxVolume");
++    this.speed = root.getElementById("wfxSpeed");
++    this.speedMenu = root.getElementById("wfxSpeedMenu");
++    this.pip = root.getElementById("wfxPip");
++    this.fullscreen = root.getElementById("wfxFullscreen");
++
++    if (!this.video.requestPictureInPicture) {
++      this.pip.hidden = true;
++    }
++
++    for (const ev of [
++      "play", "pause", "ended", "timeupdate", "loadedmetadata",
++      "durationchange", "progress", "volumechange", "seeking", "seeked",
++      "emptied", "ratechange", "error", "waiting", "playing",
++    ]) {
++      this._on(this.video, ev, () => this._sync());
++    }
++    this._on(this.document, "fullscreenchange", () => this._syncFullscreen());
++
++    this._on(this.hit, "click", e => {
++      if (e.defaultPrevented) return;
++      this._togglePlay();
++    });
++    this._on(this.hit, "dblclick", e => {
++      const rect = this.video.getBoundingClientRect();
++      const x = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
++      if (x < 0.35) this._seekBy(-10);
++      else if (x > 0.65) this._seekBy(10);
++      else this._toggleFullscreen();
++    });
++    this._on(this.bigPlay, "click", () => this._togglePlay());
++    this._on(this.play, "click", () => this._togglePlay());
++    for (const b of [this.back, this.rowBack]) {
++      this._on(b, "click", () => this._seekBy(-10));
++    }
++    for (const b of [this.fwd, this.rowFwd]) {
++      this._on(b, "click", () => this._seekBy(10));
++    }
++    this._on(this.seek, "pointerdown", () => { this._draggingSeek = true; });
++    this._on(this.seek, "input", () => {
++      const d = this.video.duration;
++      if (Number.isFinite(d) && d > 0) {
++        const t = (Number(this.seek.value) / 100) * d;
++        try { this.video.currentTime = t; } catch (_) {}
++        this._updateTime(t, d);
++      }
++    });
++    this._on(this.seek, "change", () => { this._draggingSeek = false; this._sync(); });
++    this._on(this.seek, "pointerup", () => { this._draggingSeek = false; });
++    this._on(this.seek, "pointercancel", () => { this._draggingSeek = false; });
++    this._on(this.mute, "click", () => {
++      this.video.muted = !this.video.muted;
++      if (this.video.volume === 0 && !this.video.muted) this.video.volume = 0.7;
++    });
++    this._on(this.volume, "input", () => {
++      const v = Math.max(0, Math.min(1, Number(this.volume.value) || 0));
++      this.video.volume = v;
++      if (v > 0) this.video.muted = false;
++    });
++    this._on(this.speed, "click", e => {
++      e.stopPropagation();
++      this.speedMenu.hidden = !this.speedMenu.hidden;
++      if (!this.speedMenu.hidden) this._showControls();
++    });
++    this._on(this.speedMenu, "click", e => {
++      const btn = e.target.closest ? e.target.closest(".wfx-speed-item") : null;
++      if (!btn) return;
++      e.stopPropagation();
++      const rate = Number(btn.getAttribute("data-rate")) || 1;
++      this._rate = rate;
++      try { this.video.playbackRate = rate; } catch (_) {}
++      this.speed.textContent = rate + "x";
++      this.speedMenu.hidden = true;
++    });
++    this._on(this.pip, "click", () => this._togglePip());
++    this._on(this.fullscreen, "click", () => this._toggleFullscreen());
++
++    this._on(this.root, "mousemove", () => this._showControls());
++    this._on(this.root, "pointerdown", () => this._showControls());
++    this._on(this.root, "mouseleave", () => this._scheduleHide());
++    this._on(this.video, "play", () => this._scheduleHide());
++    this._on(this.video, "pause", () => { this._cancelHide(); this._showControls(); });
++    this._sync();
++  }
++
++  _fmt(sec) {
++    if (!Number.isFinite(sec) || sec < 0) return "0:00";
++    const total = Math.floor(sec);
++    const h = Math.floor(total / 3600);
++    const m = Math.floor((total % 3600) / 60);
++    const s = total % 60;
++    if (h > 0) return h + ":" + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
++    return m + ":" + String(s).padStart(2, "0");
++  }
++
++  _updateTime(cur, dur) {
++    this.time.textContent = this._fmt(cur) + " / " + (Number.isFinite(dur) ? this._fmt(dur) : "--:--");
++  }
++
++  _setProgressVar(name, pct) {
++    this.seek.style.setProperty(name, Math.max(0, Math.min(100, pct)) + "%");
++  }
++
++  _sync() {
++    if (!this.video || !this.root) return;
++    const paused = this.video.paused || this.video.ended;
++    this.root.classList.toggle("wfx-paused", paused);
++    const label = paused ? "Play" : "Pause";
++    this.bigPlay.title = label;
++    this.bigPlay.setAttribute("aria-label", label);
++    this.play.title = label;
++    this.play.setAttribute("aria-label", label);
++    const d = this.video.duration;
++    const cur = this.video.currentTime || 0;
++    const finiteD = Number.isFinite(d) && d > 0;
++    if (!this._draggingSeek) {
++      this.seek.value = finiteD ? String(Math.max(0, Math.min(100, (cur / d) * 100))) : "0";
++      this._setProgressVar("--wfx-progress", finiteD ? (cur / d) * 100 : 0);
++    }
++    this._updateTime(cur, d);
++    let buffered = 0;
++    try {
++      if (finiteD && this.video.buffered && this.video.buffered.length) {
++        buffered = this.video.buffered.end(this.video.buffered.length - 1) / d;
++      }
++    } catch (_) {}
++    this._setProgressVar("--wfx-buffered", Math.max(0, Math.min(100, buffered * 100)));
++    const muted = this.video.muted || this.video.volume === 0;
++    this.root.classList.toggle("wfx-muted", muted);
++    this.mute.title = muted ? "Unmute" : "Mute";
++    if (!this._volumeDragging) this.volume.value = String(muted ? 0 : this.video.volume);
++    const rate = this.video.playbackRate || 1;
++    this._rate = rate;
++    this.speed.textContent = (Math.round(rate * 100) / 100) + "x";
++    this.speedMenu.hidden = true;
++    this._syncFullscreen();
++    if (paused) {
++      this._cancelHide();
++      this.root.classList.remove("wfx-idle");
++    }
++  }
++
++  _syncFullscreen() {
++    if (!this.root) return;
++    const fs = this.document.fullscreenElement === this.video;
++    this.root.classList.toggle("wfx-fullscreen-on", fs);
++    this.fullscreen.title = fs ? "Exit fullscreen" : "Fullscreen";
++    this.fullscreen.setAttribute("aria-label", this.fullscreen.title);
++  }
++
++  _togglePlay() {
++    if (this.video.paused || this.video.ended) {
++      this._showControls();
++      const p = this.video.play();
++      if (p && p.catch) p.catch(() => {});
++    } else {
++      this.video.pause();
++    }
++  }
++
++  _seekBy(delta) {
++    const d = this.video.duration;
++    const cur = this.video.currentTime || 0;
++    const target = Number.isFinite(d) && d > 0 ? Math.max(0, Math.min(d, cur + delta)) : Math.max(0, cur + delta);
++    try { this.video.currentTime = target; } catch (_) { return; }
++    this._flashToast(delta < 0 ? "-10s" : "+10s");
++    this._sync();
++  }
++
++  _flashToast(text) {
++    if (!this.toast) return;
++    this.toast.textContent = text;
++    this.toast.hidden = false;
++    if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
++    this._toastTimer = this.window.setTimeout(() => {
++      if (this.toast) this.toast.hidden = true;
++    }, 700);
++  }
++
++  _togglePip() {
++    try {
++      if (this.document.pictureInPictureElement === this.video) {
++        if (this.document.exitPictureInPicture) this.document.exitPictureInPicture().catch(() => {});
++      } else if (this.video.requestPictureInPicture) {
++        this.video.requestPictureInPicture().catch(() => {});
++      }
++    } catch (_) {}
++  }
++
++  _toggleFullscreen() {
++    try {
++      if (this.document.fullscreenElement === this.video) {
++        if (this.document.exitFullscreen) this.document.exitFullscreen().catch(() => {});
++      } else if (this.video.requestFullscreen) {
++        this.video.requestFullscreen().catch(() => {});
++      }
++    } catch (_) {}
++  }
++
++  _showControls() {
++    if (!this.root) return;
++    this.root.classList.remove("wfx-idle");
++    this._scheduleHide();
++  }
++
++  _scheduleHide() {
++    if (!this.root) return;
++    this._cancelHide();
++    if (this.video.paused || this.video.ended) return;
++    this._hideTimer = this.window.setTimeout(() => {
++      if (!this.root || this.video.paused || this.video.ended) return;
++      if (!this.speedMenu.hidden) return;
++      this.root.classList.add("wfx-idle");
++    }, 2200);
++  }
++
++  _cancelHide() {
++    if (this._hideTimer) {
++      this.window.clearTimeout(this._hideTimer);
++      this._hideTimer = null;
++    }
++  }
++
++  onchange() {
++    this._sync();
++  }
++
++  onPrefChange(prefName, prefValue) {
++    this.prefs[prefName] = prefValue;
++  }
++
++  teardown() {
++    this._cancelHide();
++    if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
++    this._toastTimer = null;
++    for (const [target, type, fn, opts] of this._listeners) {
++      try { target.removeEventListener(type, fn, opts); } catch (_) {}
++    }
++    this._listeners = [];
++  }
++};
++
+ this.NoControlsMobileImplWidget = class {
+   constructor(shadowRoot) {
+     this.shadowRoot = shadowRoot;
+diff --git a/toolkit/themes/shared/media/waterfox-player.css b/toolkit/themes/shared/media/waterfox-player.css
+new file mode 100644
+index 0000000000..ac3ce60544
+--- /dev/null
++++ b/toolkit/themes/shared/media/waterfox-player.css
+@@ -0,0 +1,235 @@
++/* Source-level Waterfox custom player UI (UC/ReVanced inspired). */
++@namespace url("http://www.w3.org/1999/xhtml");
++
++.wfx-player {
++  position: relative;
++  width: 100%;
++  height: 100%;
++  overflow: hidden;
++  direction: ltr;
++  user-select: none;
++  font: 13px/1.2 sans-serif;
++  color: #fff;
++}
++
++.wfx-player [hidden] { display: none !important; }
++
++.wfx-hit {
++  position: absolute;
++  inset: 0;
++  z-index: 0;
++  background: transparent;
++}
++
++.wfx-ui {
++  position: absolute;
++  inset: 0;
++  z-index: 1;
++  pointer-events: none;
++  transition: opacity 160ms ease;
++}
++.wfx-player.wfx-idle .wfx-ui { opacity: 0; }
++.wfx-player.wfx-idle { cursor: none; }
++.wfx-ui button, .wfx-ui input { pointer-events: auto; }
++
++.wfx-gradient-top {
++  position: absolute;
++  left: 0; right: 0; top: 0;
++  height: 22%;
++  background: linear-gradient(to bottom, rgba(0,0,0,.55), rgba(0,0,0,0));
++  pointer-events: none;
++}
++.wfx-gradient-bottom {
++  position: absolute;
++  left: 0; right: 0; bottom: 0;
++  height: 38%;
++  background: linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0));
++  pointer-events: none;
++}
++
++.wfx-toast {
++  position: absolute;
++  top: 44%;
++  left: 50%;
++  transform: translate(-50%, -50%);
++  padding: 8px 16px;
++  border-radius: 999px;
++  background: rgba(0,0,0,.72);
++  color: #fff;
++  font-size: 18px;
++  font-weight: 700;
++  pointer-events: none;
++}
++
++.wfx-center {
++  position: absolute;
++  left: 50%;
++  top: 50%;
++  transform: translate(-50%, -50%);
++  display: flex;
++  align-items: center;
++  gap: 22px;
++  pointer-events: none;
++}
++.wfx-center button { pointer-events: auto; }
++.wfx-round {
++  border: 0;
++  border-radius: 50%;
++  background: rgba(10, 10, 12, .62);
++  color: #fff;
++  cursor: pointer;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  box-shadow: 0 2px 10px rgba(0,0,0,.35);
++  transition: transform 120ms ease, background 120ms ease;
++}
++.wfx-round:hover { transform: scale(1.06); background: rgba(20, 20, 24, .82); }
++.wfx-big-play {
++  width: 64px;
++  height: 64px;
++  background-image: url(chrome://global/skin/media/play-fill.svg);
++  background-repeat: no-repeat;
++  background-position: center;
++  background-size: 34px 34px;
++  background-color: rgba(10, 10, 12, .62);
++}
++.wfx-paused .wfx-big-play {
++  background-image: url(chrome://global/skin/media/play-fill.svg);
++}
++.wfx-player:not(.wfx-paused) .wfx-big-play {
++  background-image: url(chrome://global/skin/media/pause-fill.svg);
++}
++.wfx-skip {
++  width: 44px;
++  height: 44px;
++  font-size: 12px;
++  font-weight: 800;
++  letter-spacing: -0.3px;
++}
++
++.wfx-bottom {
++  position: absolute;
++  left: 0; right: 0; bottom: 0;
++  padding: 0 12px 8px;
++  display: flex;
++  flex-direction: column;
++  gap: 6px;
++  pointer-events: none;
++}
++.wfx-bottom > * { pointer-events: auto; }
++
++.wfx-seek {
++  -webkit-appearance: none;
++  appearance: none;
++  width: 100%;
++  height: 16px;
++  margin: 0;
++  background: transparent;
++  cursor: pointer;
++  --wfx-progress: 0%;
++  --wfx-buffered: 0%;
++}
++.wfx-seek::-moz-range-track {
++  height: 4px;
++  border-radius: 999px;
++  background: linear-gradient(
++    to right,
++    #ff8a00 0%,
++    #ff8a00 var(--wfx-progress),
++    rgba(255,255,255,.55) var(--wfx-progress),
++    rgba(255,255,255,.55) var(--wfx-buffered),
++    rgba(255,255,255,.24) var(--wfx-buffered),
++    rgba(255,255,255,.24) 100%
++  );
++}
++.wfx-seek::-moz-range-thumb {
++  width: 13px;
++  height: 13px;
++  border: 2px solid #fff;
++  border-radius: 50%;
++  background: #ff8a00;
++  box-shadow: 0 1px 4px rgba(0,0,0,.5);
++}
++.wfx-seek:hover::-moz-range-thumb { transform: scale(1.12); }
++
++.wfx-row {
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  min-height: 32px;
++}
++.wfx-spacer { flex: 1; }
++.wfx-time {
++  font-size: 12px;
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++  text-shadow: 0 1px 2px rgba(0,0,0,.8);
++  margin-left: 4px;
++}
++.wfx-icon {
++  width: 30px;
++  height: 30px;
++  flex: 0 0 30px;
++  border: 0;
++  border-radius: 6px;
++  background-color: transparent;
++  background-repeat: no-repeat;
++  background-position: center;
++  background-size: 20px 20px;
++  cursor: pointer;
++}
++.wfx-icon:hover, .wfx-text-btn:hover { background-color: rgba(255,255,255,.16); }
++.wfx-small-play {
++  background-image: url(chrome://global/skin/media/pause-fill.svg);
++}
++.wfx-paused .wfx-small-play {
++  background-image: url(chrome://global/skin/media/play-fill.svg);
++}
++.wfx-mute { background-image: url(chrome://global/skin/media/audio.svg); }
++.wfx-muted .wfx-mute { background-image: url(chrome://global/skin/media/audio-muted.svg); }
++.wfx-fullscreen { background-image: url(chrome://global/skin/media/fullscreenEnterButton.svg); }
++.wfx-fullscreen-on .wfx-fullscreen { background-image: url(chrome://global/skin/media/fullscreenExitButton.svg); }
++.wfx-text-btn {
++  border: 0;
++  border-radius: 6px;
++  background: transparent;
++  color: #fff;
++  cursor: pointer;
++  font-size: 12px;
++  font-weight: 700;
++  padding: 5px 7px;
++  white-space: nowrap;
++}
++.wfx-volume {
++  width: 60px;
++  accent-color: #ff8a00;
++  pointer-events: auto;
++}
++.wfx-menu-wrap { position: relative; pointer-events: auto; }
++.wfx-speed-menu {
++  position: absolute;
++  right: 0;
++  bottom: 34px;
++  min-width: 86px;
++  padding: 4px;
++  border-radius: 8px;
++  background: rgba(16, 18, 24, .96);
++  border: 1px solid rgba(255,255,255,.14);
++  box-shadow: 0 6px 20px rgba(0,0,0,.45);
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  pointer-events: auto;
++}
++.wfx-speed-item {
++  border: 0;
++  border-radius: 5px;
++  background: transparent;
++  color: #fff;
++  text-align: left;
++  padding: 6px 10px;
++  font-size: 12px;
++  cursor: pointer;
++}
++.wfx-speed-item:hover { background: rgba(255,138,0,.28); }
+diff --git a/toolkit/themes/shared/minimal-toolkit.jar.inc.mn b/toolkit/themes/shared/minimal-toolkit.jar.inc.mn
+index 48b41881dc..8adc6be573 100644
+--- a/toolkit/themes/shared/minimal-toolkit.jar.inc.mn
++++ b/toolkit/themes/shared/minimal-toolkit.jar.inc.mn
+@@ -24,6 +24,7 @@ toolkit.jar:
+ 
+   skin/classic/global/media/videocontrols.css              (../../shared/media/videocontrols.css)
+   skin/classic/global/media/pipToggle.css                  (../../shared/media/pipToggle.css)
++  skin/classic/global/media/waterfox-player.css            (../../shared/media/waterfox-player.css)
+ 
+   skin/classic/global/media/pause-fill.svg                 (../../shared/media/pause-fill.svg)
+   skin/classic/global/media/play-fill.svg                  (../../shared/media/play-fill.svg)
+-- 
+2.43.0
+
+
+From 3841b3329388c4ff2fb96f4e909351395f624281 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Tue, 29 Dec 2026 19:04:13 +0000
+Subject: [PATCH 4/4] Split custom player prefs: enable UC UI by default, keep
+ Rust engine opt-in
+
+---
+ docs/custom-player-engine.md             | 10 +++++++---
+ dom/media/platforms/PDMFactory.cpp       |  2 +-
+ modules/libpref/init/StaticPrefList.yaml | 19 +++++++++++++------
+ toolkit/actors/UAWidgetsChild.sys.mjs    |  2 +-
+ toolkit/content/widgets/videocontrols.js |  6 +++---
+ 5 files changed, 25 insertions(+), 14 deletions(-)
+
+diff --git a/docs/custom-player-engine.md b/docs/custom-player-engine.md
+index faa5fca471..c4abbc5b14 100644
+--- a/docs/custom-player-engine.md
++++ b/docs/custom-player-engine.md
+@@ -1,6 +1,10 @@
+ # Waterfox Custom Player Engine (source-level, no extension bridge)
+ 
+-Status: milestones 1-2 + source-level custom UI complete on branch `waterfox-custom-player` (engine selection wrapper, Rust FFI/frame ring, MediaDataDecoder adapter wrapper, UC/ReVanced-style UA video controls). Next: wire Rust FFI into the adapter decoder and realize frames as Gecko VideoData.
++Status: milestones 1-2 + source-level custom UI complete on branch
++`waterfox-custom-player`. The UI uses Waterfox's native Gecko media engine
++(decoder/MSE/EME/CDM/hardware decode). The Rust engine path remains opt-in
++behind `media.waterfox.custom-player.engine.enabled` (default false) and is
++kept as a sidecar/experimental decoder backend.
+ 
+ ## Goal
+ 
+@@ -34,7 +38,7 @@ An engine-level replacement hooks these C++/JS platform layers. It does not use
+ 
+ ### Phase 1 — Engine selection hook (this milestone)
+ 
+-- Pref `media.waterfox.custom-player.enabled` in
++- Pref `media.waterfox.custom-player.engine.enabled` (default false) in
+   `modules/libpref/init/StaticPrefList.yaml`.
+ - `dom/media/platforms/customplayer/CustomPlayerDecoderModule.{h,cpp}`:
+   a `PlatformDecoderModule` that owns the custom engine bridge. Milestone 1
+@@ -70,7 +74,7 @@ An engine-level replacement hooks these C++/JS platform layers. It does not use
+   `toolkit/content/widgets/videocontrols.js` and styles in
+   `toolkit/themes/shared/media/waterfox-player.css` (packaged in
+   minimal-toolkit.jar).
+-- Enabled via `media.waterfox.custom-player.enabled` (default true, forwarded
++- Enabled via `media.waterfox.custom-player.ui.enabled` (default true, forwarded
+   to UAWidgetsChild): every `<video>` uses the custom overlay regardless of the
+   page's `controls` attribute; audio keeps existing controls.
+ - UC/ReVanced-style overlay: center big play/pause with ±10s buttons, double-tap
+diff --git a/dom/media/platforms/PDMFactory.cpp b/dom/media/platforms/PDMFactory.cpp
+index c7e34238eb..586980f9bd 100644
+--- a/dom/media/platforms/PDMFactory.cpp
++++ b/dom/media/platforms/PDMFactory.cpp
+@@ -542,7 +542,7 @@ static already_AddRefed<PlatformDecoderModule> CreateFFmpegDecoderModule() {
+   if (!ffmpeg) {
+     return nullptr;
+   }
+-  if (StaticPrefs::media_waterfox_custom_player_enabled()) {
++  if (StaticPrefs::media_waterfox_custom_player_engine_enabled()) {
+     MOZ_LOG_FMT(sPDMLog, LogLevel::Debug,
+                 "PDMFactory: wrapping FFmpeg decoder module with "
+                 "WaterfoxCustomPlayer");
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index 293fdcdfd6..aff8c308f0 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -12330,16 +12330,23 @@
+   mirror: always
+ #endif
+ 
+-# Specifies whether the custom player decoder module path is selected first
+-# instead of the raw FFmpeg decoder module. When enabled, PDMFactory wraps the
+-# FFmpeg decoder module in the Waterfox custom player decoder module (the
+-# bridge to the Rust custom media engine); decoding is still delegated to the
+-# wrapped module until the custom backend is implemented.
+-- name: media.waterfox.custom-player.enabled
++# Enables the source-level Waterfox custom video player UI (UA widget controls
++# for every <video>, UC/ReVanced style). This is UI-only and uses Waterfox's
++# native Gecko media stack (decoder, MSE, EME/CDM, hardware decode).
++- name: media.waterfox.custom-player.ui.enabled
+   type: RelaxedAtomicBool
+   value: true
+   mirror: always
+ 
++# Opt-in experimental engine path: select the Waterfox custom player decoder
++# module (bundled Rust custom media engine / FFmpeg bridge) before the raw
++# FFmpeg decoder module. Keep false by default so normal playback, MSE, EME/CDM
++# and hardware decode continue using the mature Gecko media stack.
++- name: media.waterfox.custom-player.engine.enabled
++  type: RelaxedAtomicBool
++  value: false
++  mirror: always
++
+ # Specifies whether the PDMFactory can create a test decoder that just outputs
+ # blank frames/audio instead of actually decoding. The blank decoder works on
+ # all platforms.
+diff --git a/toolkit/actors/UAWidgetsChild.sys.mjs b/toolkit/actors/UAWidgetsChild.sys.mjs
+index 16ebaa7a1b..6d1be5e1b6 100644
+--- a/toolkit/actors/UAWidgetsChild.sys.mjs
++++ b/toolkit/actors/UAWidgetsChild.sys.mjs
+@@ -82,7 +82,7 @@ export class UAWidgetsChild extends JSWindowActorChild {
+         uri = "chrome://global/content/elements/videocontrols.js";
+         widgetName = "VideoControlsWidget";
+         prefKeys = [
+-          "media.waterfox.custom-player.enabled",
++          "media.waterfox.custom-player.ui.enabled",
+           "media.videocontrols.picture-in-picture.enabled",
+           "media.videocontrols.picture-in-picture.video-toggle.enabled",
+           "media.videocontrols.picture-in-picture.video-toggle.always-show",
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index 7a294de114..1d87ae39b4 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -49,7 +49,7 @@ this.VideoControlsWidget = class {
+     let pageURI = this.document.documentURI;
+     if (
+       this.element.localName == "video" &&
+-      this.prefs["media.waterfox.custom-player.enabled"]
++      this.prefs["media.waterfox.custom-player.ui.enabled"]
+     ) {
+       // Engine/browser-level custom player UI: shown for every <video>
+       // regardless of the page's `controls` attribute (no extension bridge).
+@@ -106,7 +106,7 @@ this.VideoControlsWidget = class {
+   onPrefChange(prefName, prefValue) {
+     this.prefs[prefName] = prefValue;
+ 
+-    if (prefName == "media.waterfox.custom-player.enabled") {
++    if (prefName == "media.waterfox.custom-player.ui.enabled") {
+       this.switchImpl();
+       return;
+     }
+@@ -2910,7 +2910,7 @@ this.VideoControlsImplWidget = class {
+ 
+ // Source-level UC/ReVanced-style custom player UI for Waterfox.
+ // This UA widget is browser chrome (no extension/content-script bridge) and,
+-// when media.waterfox.custom-player.enabled is true, is used for every <video>.
++// when media.waterfox.custom-player.ui.enabled is true, is used for every <video>.
+ this.WaterfoxCustomPlayerImplWidget = class {
+   constructor(shadowRoot, prefs) {
+     this.shadowRoot = shadowRoot;
 -- 
 2.43.0
 

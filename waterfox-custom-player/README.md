@@ -12,8 +12,10 @@ content-script bridge) onto a branch of this repo.
 
 ## Waterfox commits
 
-1. `264745afe6` — Add Waterfox custom player engine milestone 1: PDM selection hook and Rust media engine crate
-2. `4491e8cc37` — Add custom player C ABI/FFI frame ring and MediaDataDecoder video adapter wrapper
+1. `6c3cdc4707` — Add Waterfox custom player engine milestone 1: PDM selection hook and Rust media engine crate
+2. `a19de3f216` — Add custom player C ABI/FFI frame ring and MediaDataDecoder video adapter wrapper
+3. `43aa90b99d` — Add UC/ReVanced-style source-level custom video player UI for Waterfox
+4. `3841b33293` — Split custom player prefs: enable UC UI by default, keep Rust engine opt-in
 
 A combined mailbox patch is provided at:
 
@@ -52,8 +54,9 @@ overlay copy.
 
 ### Gecko/Waterfox source integration
 
-- `modules/libpref/init/StaticPrefList.yaml`: new pref
-  `media.waterfox.custom-player.enabled` (default false, mirrored).
+- `modules/libpref/init/StaticPrefList.yaml`:
+  - `media.waterfox.custom-player.ui.enabled` (default true, mirrored): UC-style custom video UI using Gecko's native media stack.
+  - `media.waterfox.custom-player.engine.enabled` (default false, mirrored): opt-in experimental Rust custom decoder/PDM path; off by default so MSE/EME/CDM and hardware decode remain on the native Gecko stack.
 - `dom/media/platforms/customplayer/CustomPlayerDecoderModule.{h,cpp}`:
   `PlatformDecoderModule` named `WaterfoxCustomPlayer`, wrapping the FFmpeg
   decoder module and selected first on all FFmpeg PDM paths (RDD, Utility,
@@ -63,6 +66,15 @@ overlay copy.
   future Rust FFI decode/shared-frame attachment points.
 - `dom/media/platforms/PDMFactory.cpp`, `PlatformDecoderModule.h`,
   `dom/media/platforms/moz.build` wiring/build registration.
+- `toolkit/content/widgets/videocontrols.js`:
+  `WaterfoxCustomPlayerImplWidget` — browser UA widget custom controls for
+  every `<video>` when `media.waterfox.custom-player.ui.enabled` is enabled, regardless of `controls` attr;
+  center play/pause + ±10s, double-tap skip, buffered/seek bar, time, mute,
+  volume, speed menu (0.5x-2x), PiP, fullscreen, auto-hide, skip toast. No
+  extension/content-script bridge.
+- `toolkit/themes/shared/media/waterfox-player.css` (+ packaged in
+  `minimal-toolkit.jar.inc.mn`) and pref forwarding in
+  `toolkit/actors/UAWidgetsChild.sys.mjs`.
 
 ### Design docs
 
@@ -74,8 +86,10 @@ overlay copy.
 - Rust crate: `cargo test` passes (34 tests).
 - Waterfox configure: succeeds after bootstrapping Clang/sysroot toolchains and
   initializing the `waterfox/browser/locales` l10n submodule.
-- Full Waterfox build: started with the Mozilla build system; stopped during
-  the Rust workspace build at `firefox-on-glean` under the local sccache setup
-  (direct rustc invocation of the same command succeeded; needs sccache/build
-  environment cleanup in a full build host). The customplayer C++ files were
-  not reached because the Rust stage failed first.
+- Full Waterfox build: configure succeeds after bootstrapping toolchains and
+  initializing the l10n submodule; build started with the Mozilla build system
+  but stopped during the Rust workspace stage at `firefox-on-glean` under the
+  local sccache setup (direct rustc of the same command succeeded). The
+  customplayer C++ files were not reached because the Rust stage failed first;
+  rerun in a clean full build host/disable sccache to compile the C++/UI
+  changes. JS syntax of `videocontrols.js` was checked with `node --check`.

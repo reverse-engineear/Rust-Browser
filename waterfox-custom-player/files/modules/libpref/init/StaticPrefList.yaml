@@ -12330,12 +12330,19 @@
   mirror: always
 #endif
 
-# Specifies whether the custom player decoder module path is selected first
-# instead of the raw FFmpeg decoder module. When enabled, PDMFactory wraps the
-# FFmpeg decoder module in the Waterfox custom player decoder module (the
-# bridge to the Rust custom media engine); decoding is still delegated to the
-# wrapped module until the custom backend is implemented.
-- name: media.waterfox.custom-player.enabled
+# Enables the source-level Waterfox custom video player UI (UA widget controls
+# for every <video>, UC/ReVanced style). This is UI-only and uses Waterfox's
+# native Gecko media stack (decoder, MSE, EME/CDM, hardware decode).
+- name: media.waterfox.custom-player.ui.enabled
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+# Opt-in experimental engine path: select the Waterfox custom player decoder
+# module (bundled Rust custom media engine / FFmpeg bridge) before the raw
+# FFmpeg decoder module. Keep false by default so normal playback, MSE, EME/CDM
+# and hardware decode continue using the mature Gecko media stack.
+- name: media.waterfox.custom-player.engine.enabled
   type: RelaxedAtomicBool
   value: false
   mirror: always
