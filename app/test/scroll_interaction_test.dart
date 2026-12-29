@@ -167,6 +167,67 @@ void main() {
       expect(clampScrollOffset(250, 100), 100);
     });
 
+    test('smooth scroll requests parse behavior and ease monotonically', () {
+      final parsed = parseSceneScrollRequests(jsonEncode([
+        {'domId': 0, 'x': 12, 'y': 400, 'behavior': 'smooth'},
+        {'domId': 101, 'x': 0, 'y': 20},
+        {'domId': 100, 'x': 1, 'y': 2, 'behavior': 'instant'},
+      ]));
+      expect(parsed, hasLength(3));
+      expect(parsed[0].isSmooth, isTrue);
+      expect(parsed[0].behavior, 'smooth');
+      expect(parsed[1].isSmooth, isFalse);
+      expect(parsed[1].behavior, 'auto');
+      expect(parsed[2].behavior, 'auto');
+
+      expect(smoothScrollEase(0), 0);
+      expect(smoothScrollEase(1), 1);
+      expect(smoothScrollOffset(100, 300, 0), 100);
+      expect(smoothScrollOffset(100, 300, 1), 300);
+      var prev = -1.0;
+      for (var i = 0; i <= 10; i++) {
+        final v = smoothScrollOffset(100, 300, i / 10);
+        expect(v, greaterThanOrEqualTo(prev));
+        prev = v;
+      }
+      expect(smoothScrollEase(0.5), greaterThan(0.5));
+    });
+
+    test('root horizontal offsets clamp and chain to viewport root', () {
+      final scene = _nestedScene();
+      final base = SceneScrollState.fromScene(scene);
+      final parsed = parseSceneScrollRequests(jsonEncode([
+        {'domId': 0, 'x': 180, 'y': 900, 'behavior': 'auto'},
+      ]));
+      final applied = applySceneScrollRequests(
+        state: base,
+        rootScrollX: 20,
+        rootScrollY: 10,
+        rootMaxScrollX: 140,
+        rootMaxScrollY: 300,
+        requests: parsed,
+      );
+      expect(applied.rootScrollX, 140);
+      expect(applied.rootScrollY, 300);
+      expect(applied.changed, isTrue);
+
+      final drag = applySceneScrollDrag(
+        state: base,
+        rootScrollX: 0,
+        rootScrollY: 0,
+        rootMaxScrollX: 140,
+        rootMaxScrollY: 0,
+        pointerX: 390,
+        pointerY: 250,
+        dx: 70,
+        dy: 0,
+      );
+      // Outside all nested containers, horizontal drag scrolls the root.
+      expect(drag.rootScrollX, closeTo(70, 0.01));
+      expect(drag.consumedX, closeTo(70, 0.01));
+      expect(drag.residualX, closeTo(0, 0.01));
+    });
+
     test('explicit chain keys keep scrolling captured nested target', () {
       final scene = _nestedScene();
       final state = SceneScrollState.fromScene(scene);

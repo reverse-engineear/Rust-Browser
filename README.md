@@ -114,15 +114,20 @@ conformance evidence.
   fallback.
 - Phase 2 offscreen graphics pipeline (partial): feature-gated `renderer_wgpu`
   renders SDF rounded rects/borders, gradients, shadows, opacity/blend modes,
-  clips, transforms, triangle/basic SVG shapes and full SVG `path` tessellation
-  (`path_tessellator`), RGBA textures with `image_cache` PNG/JPEG/WebP/GIF
-  decoding (`upload_encoded_image`), and native glyph-atlas text via
-  `text_engine` (`set_font_database`/`load_system_fonts`), with batching/caps/
-  resize/device-loss recovery. Verified by 12 renderer unit tests (including
-  native text/path/decoded-image pixel tests) + 3 integration tests and
-  `--scene integrated` release probe on the lavapipe CPU adapter. Remaining:
-  font family/bold/italic selection/subpixel/color glyphs, filters/masks/
-  layers and platform surface presentation.
+  nested clips, transforms, triangle/basic SVG shapes and full SVG `path`
+  tessellation (`path_tessellator`), RGBA textures with `image_cache`
+  PNG/JPEG/WebP/GIF decoding (`upload_encoded_image`), CSS color filters
+  (`grayscale`/`sepia`/`saturate`/`invert`/`brightness`/`contrast`/`opacity`),
+  linear/radial gradient masks, `clip-path` `inset()`/`circle()`, and native
+  glyph-atlas text via `text_engine` (`set_font_database`/`load_system_fonts`)
+  with multi-face family/weight/style matching and fallback, batching/caps/
+  resize/device-loss recovery. Verified by 15 renderer unit tests (including
+  pixel tests for filters/masks/clip-path, text face selection, paths/images)
+  + 7 text-engine tests + 3 integration tests and `--scene integrated` release
+  probe on the lavapipe CPU adapter. Remaining: per-glyph fallback/Bengali and
+  color/emoji glyphs, blur/drop-shadow/hue-rotate filters, multi-stop/url/conic
+  masks, polygon/ellipse clip-path, isolated group layers/backdrop-filter and
+  platform surface presentation.
 - Phase 3 Linux readback-to-`FlPixelBufferTexture` plugin passes 178 static
   checks (not live-tested on X11/Wayland, not zero-copy, not wired into
   `HomePage`); Phase 4 `LayoutCache` revision/dirty tracking has 5 passing
@@ -146,7 +151,8 @@ conformance evidence.
   sealed), hardware media surfaces, Windows/Android host builds and on-device
   accessibility audit remain external/unverified.
 - The wgpu path is offscreen CPU-adapter proof (offscreen readback dominates
-  frame time); native text/path/image integration is basic (single configured
-  font face, no bold/italic/subpixel/color glyphs, no filters/masks/layers) and
-  platform surface integration is not live-tested. It is not production GPU
-  rendering or a Chromium/Gecko competitor yet.
+  frame time); text/path/image integration now includes multi-face
+  family/weight/style matching, basic CSS color filters, gradient masks and
+  inset/circle clip-path, but lacks per-glyph fallback, color emoji/subpixel
+  glyphs, advanced filters/masks, isolated layers and live platform surfaces.
+  It is not production GPU rendering or a Chromium/Gecko competitor yet.

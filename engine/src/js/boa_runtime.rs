@@ -2301,22 +2301,48 @@ const PRELUDE: &str = r#"
   let __innerWidthValue = 390;
   let __innerHeightValue = 844;
   let __devicePixelRatioValue = 1;
-  function __queueScrollRequest(domId, x, y) {
+  function __scrollBehaviorValue(el) {
+    try {
+      const api = (typeof window !== 'undefined' && window.getComputedStyle) || null;
+      if (!api || !el) return '';
+      const cs = api(el);
+      if (!cs) return '';
+      const raw = typeof cs.getPropertyValue === 'function'
+        ? cs.getPropertyValue('scroll-behavior')
+        : cs.scrollBehavior;
+      return String(raw || '').trim().toLowerCase();
+    } catch (_) { return ''; }
+  }
+  function __resolveScrollBehavior(behavior, el) {
+    const raw = behavior === undefined || behavior === null ? 'auto' : String(behavior).trim().toLowerCase();
+    if (raw === 'smooth') return 'smooth';
+    if (raw === 'instant') return 'auto';
+    if (raw !== 'auto' && raw !== '') return 'auto';
+    if (el) return __scrollBehaviorValue(el) === 'smooth' ? 'smooth' : 'auto';
+    const html = document.documentElement || document.body;
+    const body = document.body;
+    if (html && __scrollBehaviorValue(html) === 'smooth') return 'smooth';
+    if (body && body !== html && __scrollBehaviorValue(body) === 'smooth') return 'smooth';
+    return 'auto';
+  }
+  function __queueScrollRequest(domId, x, y, behavior) {
     if (__applyingShellScroll) return;
     const id = Math.max(0, Math.trunc(Number(domId) || 0));
     const px = Number(x);
     const py = Number(y);
     const nx = isFinite(px) && px > 0 ? px : 0;
     const ny = isFinite(py) && py > 0 ? py : 0;
+    const mode = behavior === 'smooth' ? 'smooth' : 'auto';
     for (let i = 0; i < __scrollRequests.length; i++) {
       if (__scrollRequests[i].domId === id) {
         __scrollRequests[i].x = nx;
         __scrollRequests[i].y = ny;
+        __scrollRequests[i].behavior = mode;
         return;
       }
     }
     if (__scrollRequests.length >= __MAX_SCROLL_REQUESTS) __scrollRequests.shift();
-    __scrollRequests.push({ domId: id, x: nx, y: ny });
+    __scrollRequests.push({ domId: id, x: nx, y: ny, behavior: mode });
   }
   function __drainScrollRequests() {
     if (!__scrollRequests.length) return [];
@@ -2344,7 +2370,10 @@ const PRELUDE: &str = r#"
     __scrollXValue = x;
     __scrollYValue = y;
     __scheduleObserverCheck();
-    if (!fromShell) __queueScrollRequest(0, x, y);
+    if (!fromShell) {
+      const behavior = __resolveScrollBehavior(opts ? opts.behavior : undefined, null);
+      __queueScrollRequest(0, x, y, behavior);
+    }
     if (!silent) {
       if (!__scrollEventScheduled) {
         __scrollEventScheduled = true;
@@ -2453,9 +2482,12 @@ const PRELUDE: &str = r#"
     }
     return true;
   }
-  function __childEls(id) {
+  function __childNodesRaw(id) {
     const raw = __rb_children(id);
     return raw ? raw.split(',').filter(Boolean).map(n => __makeEl(Number(n))).filter(Boolean) : [];
+  }
+  function __childEls(id) {
+    return __childNodesRaw(id).filter(n => n && n.nodeType === 1);
   }
   function __scheduleObserverCheck() {
     if (!__resizeObservers.length && !__intersectionObservers.length) return;
@@ -2861,9 +2893,9 @@ const PRELUDE: &str = r#"
       __syncTemplateForNode(el);
       return;
     }
-    const oldChildren = __childEls(id);
+    const oldChildren = __childNodesRaw(id);
     __rb_set_text(id, text);
-    const newChildren = __childEls(id);
+    const newChildren = __childNodesRaw(id);
     __recordMutation('childList', el, { addedNodes: newChildren, removedNodes: oldChildren });
     if (tag.toLowerCase() === 'script' && __rb_is_connected(id)) {
       __prepareScript(__makeEl(id) || el);
@@ -2881,10 +2913,10 @@ const PRELUDE: &str = r#"
       __syncTemplateForNode(el);
       return;
     }
-    const oldChildren = __childEls(id);
+    const oldChildren = __childNodesRaw(id);
     __rb_set_html(id, String(html));
     if (__rb_is_connected(id)) __upgradeSubtree(id);
-    const newChildren = __childEls(id);
+    const newChildren = __childNodesRaw(id);
     __recordMutation('childList', el, { addedNodes: newChildren, removedNodes: oldChildren });
     if (__rb_is_connected(id)) {
       for (const c of newChildren) __notifyConnected(c);
@@ -3735,8 +3767,8 @@ const PRELUDE: &str = r#"
       const tempId = __rb_create('div');
       __rb_set_html(tempId, String(v));
       __upgradeSubtree(tempId);
-      const added = __childEls(tempId);
-      const arr = parent.children;
+      const added = __childNodesRaw(tempId);
+      const arr = __childNodesRaw(parent.__id);
       const idx = arr.findIndex(e => e && e.__id === this.__id);
       const base = idx < 0 ? arr.length : idx;
       for (let i = 0; i < added.length; i++) __insertChildAt(parent, added[i], base + i);
@@ -3745,7 +3777,7 @@ const PRELUDE: &str = r#"
   });
   Object.defineProperty(Element.prototype, 'outerText', {
     get() { return __rb_text(this.__id); },
-    set(v) { const p = this.parentNode; if (p && p.__id) { const t = document.createTextNode(String(v)); const arr = p.children; const idx = arr.findIndex(e => e && e.__id === this.__id); if (idx >= 0) { __insertChildAt(p, t, idx); this.remove(); } } else { __setTextWithMutation(this, v); } }
+    set(v) { const p = this.parentNode; if (p && p.__id) { const t = document.createTextNode(String(v)); const arr = __childNodesRaw(p.__id); const idx = arr.findIndex(e => e && e.__id === this.__id); if (idx >= 0) { __insertChildAt(p, t, idx); this.remove(); } } else { __setTextWithMutation(this, v); } }
   });
   Object.defineProperty(Element.prototype, 'head', { get() { return window.document.head; } });
   Object.defineProperty(Element.prototype, 'style', { get() { if (!this.__styleCache) this.__styleCache = __makeStyle(this); return this.__styleCache; } });
@@ -3810,8 +3842,7 @@ const PRELUDE: &str = r#"
       if (!this.__rbChildrenCollection) {
         const el = this;
         this.__rbChildrenCollection = __makeHTMLCollection(function() {
-          const raw = __rb_children(el.__id);
-          return raw ? raw.split(',').filter(Boolean).map(function(n) { return __makeEl(Number(n)); }).filter(Boolean) : [];
+          return __childEls(el.__id);
         });
       }
       return this.__rbChildrenCollection;
@@ -3822,23 +3853,26 @@ const PRELUDE: &str = r#"
       if (!this.__rbChildNodesList) {
         const el = this;
         this.__rbChildNodesList = __makeNodeList(function() {
-          const raw = __rb_children(el.__id);
-          return raw ? raw.split(',').filter(Boolean).map(function(n) { return __makeEl(Number(n)); }).filter(Boolean) : [];
+          return __childNodesRaw(el.__id);
         });
       }
       return this.__rbChildNodesList;
     }
   });
-  Object.defineProperty(Element.prototype, 'firstChild', { get() { return this.children[0] || null; } });
-  Object.defineProperty(Element.prototype, 'firstElementChild', {
-    get() { const c = this.children; for (const n of c) if (n && n.nodeType === 1) return n; return null; }
+  Object.defineProperty(Element.prototype, 'firstChild', {
+    get() { const c = __childNodesRaw(this.__id); return c.length ? c[0] : null; }
   });
-  Object.defineProperty(Element.prototype, 'lastChild', { get() { const c = this.children; return c[c.length - 1] || null; } });
+  Object.defineProperty(Element.prototype, 'firstElementChild', {
+    get() { const c = this.children; return c.length ? c[0] : null; }
+  });
+  Object.defineProperty(Element.prototype, 'lastChild', {
+    get() { const c = __childNodesRaw(this.__id); return c.length ? c[c.length - 1] : null; }
+  });
   Object.defineProperty(Element.prototype, 'lastElementChild', {
-    get() { const c = this.children; for (let i = c.length - 1; i >= 0; i--) if (c[i] && c[i].nodeType === 1) return c[i]; return null; }
+    get() { const c = this.children; return c.length ? c[c.length - 1] : null; }
   });
   Object.defineProperty(Element.prototype, 'childElementCount', {
-    get() { let n = 0; for (const c of this.children) if (c && c.nodeType === 1) n++; return n; }
+    get() { return this.children.length; }
   });
   Object.defineProperty(Element.prototype, 'parentNode', {
     get() { const p = __rb_parent(this.__id); return p ? __makeEl(p) : null; }
@@ -5704,7 +5738,7 @@ const PRELUDE: &str = r#"
       if (n && n.__id) {
         const tag = (__rb_tag(n.__id) || '').toLowerCase();
         if (tag === 'fragment' || tag === '#document-fragment') {
-          const kids = __childEls(n.__id);
+          const kids = __childNodesRaw(n.__id);
           for (const k of kids) visit(k, depth + 1);
           return;
         }
@@ -5719,7 +5753,7 @@ const PRELUDE: &str = r#"
     if (parentEl.__id === childEl.__id) return childEl;
     if (__isInclusiveAncestorId(childEl.__id, parentEl.__id)) return childEl;
     const oldParent = childEl.parentNode;
-    const arr = parentEl.children;
+    const arr = __childNodesRaw(parentEl.__id);
     let idx = index === undefined || index === null ? arr.length : Number(index);
     if (!isFinite(idx)) idx = arr.length;
     idx = Math.max(0, Math.min(arr.length, Math.trunc(idx)));
@@ -5740,11 +5774,11 @@ const PRELUDE: &str = r#"
     if (!child || !child.__id) return child;
     const tag = (__rb_tag(child.__id) || '').toLowerCase();
     if (tag === 'fragment' || tag === '#document-fragment') {
-      const kids = __childEls(child.__id);
-      for (const k of kids) __insertChildAt(this, k, this.children.length);
+      const kids = __childNodesRaw(child.__id);
+      for (const k of kids) __insertChildAt(this, k, __childNodesRaw(this.__id).length);
       return child;
     }
-    return __insertChildAt(this, child, this.children.length);
+    return __insertChildAt(this, child, __childNodesRaw(this.__id).length);
   };
   Element.prototype.prepend = function(...nodes) {
     const added = __coerceNodes(nodes);
@@ -5752,26 +5786,26 @@ const PRELUDE: &str = r#"
   };
   Element.prototype.append = function(...nodes) {
     const added = __coerceNodes(nodes);
-    for (const n of added) __insertChildAt(this, n, this.children.length);
+    for (const n of added) __insertChildAt(this, n, __childNodesRaw(this.__id).length);
   };
   Element.prototype.insertBefore = function(child, ref) {
     if (!child || !child.__id) return child;
-    let index = this.children.length;
+    let index = __childNodesRaw(this.__id).length;
     if (ref && ref.__id) {
-      const arr = this.children;
+      const arr = __childNodesRaw(this.__id);
       const i = arr.findIndex(e => e && e.__id === ref.__id);
       if (i >= 0) index = i;
     }
     const tag = (__rb_tag(child.__id) || '').toLowerCase();
     if (tag === 'fragment' || tag === '#document-fragment') {
-      const kids = __childEls(child.__id);
+      const kids = __childNodesRaw(child.__id);
       for (let i = 0; i < kids.length; i++) __insertChildAt(this, kids[i], index + i);
       return child;
     }
     return __insertChildAt(this, child, index);
   };
   Element.prototype.replaceChildren = function(...nodes) {
-    const old = this.children.slice();
+    const old = __childNodesRaw(this.__id);
     const added = __coerceNodes(nodes).filter(n => n && n.__id !== this.__id);
     for (const c of old) { __notifyDisconnected(c); __rb_remove_node(c.__id); }
     for (const a of added) {
@@ -5787,7 +5821,7 @@ const PRELUDE: &str = r#"
     const parent = this.parentNode;
     if (!parent || !parent.__id) return;
     const added = __coerceNodes(nodes).filter(n => n && n.__id !== this.__id);
-    const arr = parent.children;
+    const arr = __childNodesRaw(parent.__id);
     const idx = arr.findIndex(e => e && e.__id === this.__id);
     const base = idx < 0 ? arr.length : idx;
     for (let i = 0; i < added.length; i++) __insertChildAt(parent, added[i], base + i);
@@ -5796,7 +5830,7 @@ const PRELUDE: &str = r#"
     const parent = this.parentNode;
     if (!parent || !parent.__id) return;
     const added = __coerceNodes(nodes).filter(n => n && n.__id !== this.__id);
-    const arr = parent.children;
+    const arr = __childNodesRaw(parent.__id);
     const idx = arr.findIndex(e => e && e.__id === this.__id);
     const base = idx < 0 ? arr.length : idx + 1;
     for (let i = 0; i < added.length; i++) __insertChildAt(parent, added[i], base + i);
@@ -5805,7 +5839,7 @@ const PRELUDE: &str = r#"
     const parent = this.parentNode;
     if (!parent || !parent.__id) return;
     const added = __coerceNodes(nodes).filter(n => n && n.__id !== this.__id);
-    const arr = parent.children;
+    const arr = __childNodesRaw(parent.__id);
     const idx = arr.findIndex(e => e && e.__id === this.__id);
     const base = idx < 0 ? arr.length : idx;
     for (let i = 0; i < added.length; i++) __insertChildAt(parent, added[i], base + i);
@@ -5841,20 +5875,20 @@ const PRELUDE: &str = r#"
     const tempId = __rb_create('div');
     __rb_set_html(tempId, String(html));
     __upgradeSubtree(tempId);
-    const added = __childEls(tempId);
+    const added = __childNodesRaw(tempId);
     let index = 0;
     if (p === 'afterbegin') {
       index = 0;
     } else if (p === 'beforebegin') {
-      const arr = target.children;
+      const arr = __childNodesRaw(target.__id);
       const i = arr.findIndex(e => e && e.__id === this.__id);
       index = i < 0 ? 0 : i;
     } else if (p === 'afterend') {
-      const arr = target.children;
+      const arr = __childNodesRaw(target.__id);
       const i = arr.findIndex(e => e && e.__id === this.__id);
       index = i < 0 ? arr.length : i + 1;
     } else {
-      index = target.children.length;
+      index = __childNodesRaw(target.__id).length;
     }
     for (let i = 0; i < added.length; i++) __insertChildAt(target, added[i], index + i);
     if (target.__rbTemplateId) __syncTemplateFromFragment(target);
@@ -5869,7 +5903,7 @@ const PRELUDE: &str = r#"
     const beforeAfter = p === 'beforebegin' || p === 'afterend';
     const target = beforeAfter ? this.parentNode : this;
     if (!target || !target.__id) return null;
-    const arr = target.children;
+    const arr = __childNodesRaw(target.__id);
     let index;
     if (p === 'afterbegin') index = 0;
     else if (p === 'beforeend') index = arr.length;
@@ -5890,7 +5924,7 @@ const PRELUDE: &str = r#"
     const target = beforeAfter ? this.parentNode : this;
     if (!target || !target.__id) return;
     const t = document.createTextNode(String(text === undefined || text === null ? '' : text));
-    const arr = target.children;
+    const arr = __childNodesRaw(target.__id);
     let index;
     if (p === 'afterbegin') index = 0;
     else if (p === 'beforeend') index = arr.length;
@@ -6186,7 +6220,13 @@ const PRELUDE: &str = r#"
       if (r.top < 0) dy = r.top;
       else if (r.bottom > vh) dy = r.bottom - vh;
     }
-    if (dx || dy) __setScrollPosition(Math.max(0, __scrollXValue + dx), Math.max(0, __scrollYValue + dy));
+    if (dx || dy) {
+      __setScrollPosition(
+        Math.max(0, __scrollXValue + dx),
+        Math.max(0, __scrollYValue + dy),
+        { behavior: opts.behavior }
+      );
+    }
   };
   Element.prototype.scrollIntoViewIfNeeded = function() { return this.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   const __elementScrollEvents = new Set();
@@ -6202,12 +6242,13 @@ const PRELUDE: &str = r#"
     }
     __scheduleScrollEnd(el, 'el:' + id);
   }
-  function __applyElementScroll(el, relative, x, y) {
+  function __applyElementScroll(el, relative, x, y, behaviorOpt) {
     if (!el || !el.__id) return;
     const curL = Math.max(0, Number(el.__rbScrollLeft) || 0);
     const curT = Math.max(0, Number(el.__rbScrollTop) || 0);
     let nextL = curL;
     let nextT = curT;
+    let requestedBehavior = behaviorOpt;
     if (x && typeof x === 'object') {
       const hasL = x.left !== undefined || x.x !== undefined;
       const hasT = x.top !== undefined || x.y !== undefined;
@@ -6215,6 +6256,7 @@ const PRELUDE: &str = r#"
       const rawT = hasT ? Number(x.top !== undefined ? x.top : x.y) : 0;
       if (hasL) nextL = relative ? curL + rawL : rawL;
       if (hasT) nextT = relative ? curT + rawT : rawT;
+      if (x.behavior !== undefined) requestedBehavior = x.behavior;
     } else {
       if (relative) {
         nextL = curL + (Number(x) || 0);
@@ -6232,7 +6274,8 @@ const PRELUDE: &str = r#"
     __bumpLayout(el);
     __scheduleObserverCheck();
     __scheduleElementScroll(el);
-    __queueScrollRequest(el.__id || 0, nextL, nextT);
+    const behavior = __resolveScrollBehavior(requestedBehavior, el);
+    __queueScrollRequest(el.__id || 0, nextL, nextT, behavior);
   }
   Element.prototype.scrollTo = function(x, y) { __applyElementScroll(this, false, x, y); };
   Element.prototype.scrollBy = function(x, y) { __applyElementScroll(this, true, x, y); };
@@ -6270,8 +6313,8 @@ const PRELUDE: &str = r#"
   function __rangeChildren(node) {
     if (!node) return [];
     if (node === document) { const de = document.documentElement; return de ? [de] : []; }
-    if (node.__isParsedDocument) return __childEls(node._rootId);
-    if (node.__id) return __childEls(node.__id);
+    if (node.__isParsedDocument) return __childNodesRaw(node._rootId);
+    if (node.__id) return __childNodesRaw(node.__id);
     return [];
   }
   function __rangeNodeText(node) {
@@ -6575,7 +6618,7 @@ const PRELUDE: &str = r#"
       const tempId = __rb_create('div');
       __rb_set_html(tempId, String(html));
       const frag = document.createDocumentFragment();
-      const kids = __childEls(tempId);
+      const kids = __childNodesRaw(tempId);
       for (const k of kids) if (frag.__id) frag.appendChild(k);
       return frag;
     }
@@ -10896,14 +10939,25 @@ const PRELUDE: &str = r#"
   window.getSelection = function() { return __selection; };
   window.scrollTo = function(x, y) {
     if (x && typeof x === 'object') {
-      __setScrollPosition(x.left !== undefined ? x.left : __scrollXValue, x.top !== undefined ? x.top : __scrollYValue);
+      __setScrollPosition(
+        x.left !== undefined ? x.left : __scrollXValue,
+        x.top !== undefined ? x.top : __scrollYValue,
+        { behavior: x.behavior }
+      );
     } else {
-      __setScrollPosition(x === undefined ? __scrollXValue : x, y === undefined ? __scrollYValue : y);
+      __setScrollPosition(
+        x === undefined ? __scrollXValue : x,
+        y === undefined ? __scrollYValue : y
+      );
     }
   };
   window.scrollBy = function(x, y) {
     if (x && typeof x === 'object') {
-      __setScrollPosition(__scrollXValue + (Number(x.left) || 0), __scrollYValue + (Number(x.top) || 0));
+      __setScrollPosition(
+        __scrollXValue + (Number(x.left) || 0),
+        __scrollYValue + (Number(x.top) || 0),
+        { behavior: x.behavior }
+      );
     } else {
       __setScrollPosition(__scrollXValue + (Number(x) || 0), __scrollYValue + (Number(y) || 0));
     }
@@ -18203,7 +18257,10 @@ const PRELUDE_CSSOM: &str = r##"
 
   let __cssVersion = 0;
   let __cssSheetSeq = 0;
-  function __bumpCssVersion() { __cssVersion++; }
+  function __bumpCssVersion() {
+    __cssVersion++;
+    try { __syncAdoptedStyleElement(); } catch (_) {}
+  }
   const __docStyleCache = { key: '', sheets: [] };
   const __cssRuleCache = { sheets: null, adopted: null, cssVersion: -1, all: [], byProp: new Map(), indexByProp: new Map() };
   const __cssDeclCache = new Map();
@@ -18406,6 +18463,22 @@ const PRELUDE_CSSOM: &str = r##"
   }
 
   let __adoptedSheets = [];
+  let __adoptedStyleElId = 0;
+  function __syncAdoptedStyleElement() {
+    let css = '';
+    for (const sheet of __adoptedSheets) {
+      if (!sheet || sheet._disabled) continue;
+      for (let i = 0; i < sheet._rules.length; i++) {
+        css += sheet._rules[i].cssText + '\n';
+      }
+    }
+    if (!__adoptedStyleElId) {
+      if (!css) return;
+      __adoptedStyleElId = Number(__rb_create('style')) || 0;
+      if (!__adoptedStyleElId) return;
+    }
+    try { __rb_set_text(__adoptedStyleElId, css); } catch (_) {}
+  }
   Object.defineProperty(document, 'styleSheets', {
     configurable: true,
     enumerable: true,
@@ -21655,6 +21728,11 @@ impl BoaRealmInner {
                         || src.contains("cssRules")
                         || src.contains(".sheet")
                         || src.contains("getComputedStyle")
+                        || src.contains("scroll-behavior")
+                        || src.contains("scrollBehavior")
+                        || src.contains("scrollTo")
+                        || src.contains("scrollBy")
+                        || src.contains("scrollIntoView")
                         || src.contains("CSS.")),
                 !data.mse_installed
                     && (src.contains("MediaSource")
@@ -27014,7 +27092,7 @@ mod tests {
           window.__beforeAfter = [c.textContent, c.querySelector('#s1') === null, c.querySelector('#rep') !== null].join('|');
 
           rc.replaceChildren('x', document.createElement('u'));
-          window.__rc = [rc.children.length, rc.children[1].tagName, rc.textContent].join('|');
+          window.__rc = [rc.children.length, rc.children[0].tagName, rc.textContent].join('|');
           const frag = document.createDocumentFragment();
           frag.append('f1', document.createElement('strong'));
           ap.append('hello', frag, 42);
@@ -27080,8 +27158,8 @@ mod tests {
             "\"outerAfter\":\"1|new|true\"",
             "\"adjacent\":\"true|true|true\"",
             "\"beforeAfter\":\"0aBZA|true|true\"",
-            "\"rc\":\"2|U|x\"",
-            "\"append\":\"Phellof142|5|0\"",
+            "\"rc\":\"1|U|x\"",
+            "\"append\":\"Phellof142|1|0\"",
             "\"toggle\":\"true|true|false|true|true|true|true\"",
             "\"classList\":\"false|true|true|true|c a\"",
             "\"dataset\":\"77|77|v|flag,fooBar,userId|true\"",
@@ -29004,6 +29082,76 @@ mod tests {
     }
 
     #[test]
+    fn boa_scroll_behavior_smooth_css_and_options_produce_behavior_requests() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><head><style>html{scroll-behavior:smooth}#scroller{width:100px;height:100px;overflow:auto;scroll-behavior:smooth}</style></head><body><div id=\"scroller\"><div style=\"width:300px;height:400px\"></div></div><div id=\"plain\" style=\"width:100px;height:100px;overflow:auto\"><div style=\"width:300px;height:400px\"></div></div><div id=\"target\" style=\"margin-top:300px;height:20px\">T</div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        run_modern_script(
+            doc.clone(),
+            "https://example.test/",
+            &mut host,
+            r##"
+              const scroller = document.getElementById('scroller');
+              const plain = document.getElementById('plain');
+              window.__smooth = {};
+              const drain = () => window.__rbDrainScrollRequests();
+              const fmt = (rs) => rs.map(r => r.domId + ':' + r.x + ':' + r.y + ':' + r.behavior).join('|');
+              // CSS scroll-behavior: smooth on html applies to window APIs.
+              window.scrollTo(0, 100);
+              window.__smooth.rootCss = fmt(drain());
+              // Explicit instant overrides CSS smooth.
+              window.scrollTo({ top: 150, behavior: 'instant' });
+              window.__smooth.rootInstant = fmt(drain());
+              // CSS smooth on element applies to scrollTop assignment.
+              const sid = scroller.__id;
+              scroller.scrollTop = 30;
+              window.__smooth.elCss = fmt(drain());
+              // Options scrollTo on element: instant overrides CSS smooth.
+              scroller.scrollTo({ top: 60, behavior: 'instant' });
+              window.__smooth.elInstant = fmt(drain());
+              // Options smooth works even when CSS is auto.
+              plain.scrollTo({ top: 70, behavior: 'smooth' });
+              window.__smooth.plainSmooth = fmt(drain());
+              // scrollIntoView smooth reaches the root viewport.
+              document.getElementById('target').scrollIntoView({ block: 'start', behavior: 'smooth' });
+              window.__smooth.intoView = fmt(drain());
+              window.__smooth.sid = sid;
+              window.__smooth.pid = plain.__id;
+
+            "##,
+        )
+        .unwrap();
+        let out = run_modern_script(
+            doc.clone(),
+            "https://example.test/",
+            &mut host,
+            r#"
+              const s = window.__smooth;
+              [
+                s.rootCss,
+                s.rootInstant,
+                s.elCss,
+                s.elInstant,
+                s.plainSmooth,
+                s.intoView.indexOf('0:') === 0 && s.intoView.indexOf(':smooth') > 0,
+                s.sid > 0 && s.pid > 0
+              ].join('||')
+            "#,
+        )
+        .unwrap();
+        let parts: Vec<&str> = out.split("||").collect();
+        assert_eq!(parts.len(), 7, "out={out} logs={:?}", host.logs);
+        assert_eq!(parts[0], "0:0:100:smooth", "out={out}");
+        assert_eq!(parts[1], "0:0:150:auto", "out={out}");
+        assert!(parts[2].ends_with(":0:30:smooth"), "out={out}");
+        assert!(parts[3].ends_with(":0:60:auto"), "out={out}");
+        assert!(parts[4].ends_with(":0:70:smooth"), "out={out}");
+        assert_eq!(parts[5], "true", "out={out}");
+        assert_eq!(parts[6], "true", "out={out}");
+    }
+
+    #[test]
     fn boa_fidelity_custom_elements_observed_lifecycle_and_adopted() {
         let doc = Rc::new(RefCell::new(Document::parse(
             "<html><body><x-life id=\"pre\" label=\"hi\" ignored=\"1\"></x-life><div id=\"out\"></div></body></html>",
@@ -29662,6 +29810,178 @@ mod tests {
         assert_eq!(eval("String(window.__replaceResult)", &mut host), "true:1:navy");
     }
 
+    #[test]
+    fn boa_fidelity_element_children_filter_text_and_outer_html() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><body><div id=\"root\">lead<span id=\"a\">A</span>mid<b id=\"b\">B</b>tail</div><div id=\"host\"><em id=\"base\">base</em></div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        let src = r##"
+            function ids(coll) {
+              const out = [];
+              for (let i = 0; i < coll.length; i++) out.push(coll[i].id || coll[i].textContent);
+              return out.join(',');
+            }
+            function types(coll) {
+              const out = [];
+              for (let i = 0; i < coll.length; i++) out.push(coll[i].nodeType);
+              return out.join(',');
+            }
+            const root = document.getElementById('root');
+            const textNode = root.firstChild;
+            window.__mix = {};
+            __mix.children = root.children.length + ':' + ids(root.children);
+            __mix.childNodes = root.childNodes.length + ':' + types(root.childNodes);
+            __mix.firstChild = [root.firstChild.nodeType, root.firstChild.textContent].join(':');
+            __mix.firstElementChild = root.firstElementChild.id;
+            __mix.lastChild = [root.lastChild.nodeType, root.lastChild.textContent].join(':');
+            __mix.lastElementChild = root.lastElementChild.id;
+            __mix.count = root.childElementCount;
+            __mix.textNode = [textNode.nodeType, textNode.childNodes.length, textNode.children.length,
+              textNode.firstChild === null, textNode.lastChild === null, textNode.firstElementChild === null,
+              textNode.lastElementChild === null, textNode.childElementCount].join('|');
+            root.appendChild(document.createTextNode('!'));
+            __mix.afterAppend = root.children.length + ':' + root.childNodes.length + ':' + root.lastChild.textContent;
+            const host = document.getElementById('host');
+            host.innerHTML = 'before<em id="old2">old</em>after';
+            const old = document.getElementById('old2');
+            old.outerHTML = 'X<i id="mid">M</i>Y';
+            __mix.outer = [host.childNodes.length, host.children.length, host.textContent,
+              host.firstChild.nodeType, host.lastChild.nodeType, host.childNodes[2].id].join('|');
+        "##;
+        let res = run_modern_script(doc.clone(), "https://example.test/", &mut host, src);
+        assert!(res.is_ok(), "res={res:?} logs={:?}", host.logs);
+        assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+        let eval = |code: &str, host: &mut JsHost| -> String {
+            run_modern_script(doc.clone(), "https://example.test/", host, code).unwrap_or_default()
+        };
+        assert_eq!(eval("window.__mix.children", &mut host), "2:a,b");
+        assert_eq!(eval("window.__mix.childNodes", &mut host), "5:3,1,3,1,3");
+        assert_eq!(eval("window.__mix.firstChild", &mut host), "3:lead");
+        assert_eq!(eval("window.__mix.firstElementChild", &mut host), "a");
+        assert_eq!(eval("window.__mix.lastChild", &mut host), "3:tail");
+        assert_eq!(eval("window.__mix.lastElementChild", &mut host), "b");
+        assert_eq!(eval("String(window.__mix.count)", &mut host), "2");
+        assert_eq!(eval("window.__mix.textNode", &mut host), "3|0|0|true|true|true|true|0");
+        assert_eq!(eval("window.__mix.afterAppend", &mut host), "2:6:!");
+        assert_eq!(eval("window.__mix.outer", &mut host), "5|1|beforeXMYafter|3|3|mid");
+    }
+
+    #[test]
+    fn boa_fidelity_template_outer_html_inner_html_and_clone() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><body><template id=\"t\"><b>x</b></template></body></html>",
+        )));
+        let mut host = JsHost::default();
+        let src = r##"
+            const tpl = document.getElementById('t');
+            const clone = tpl.cloneNode(true);
+            window.__tplHtml = {
+              outer: tpl.outerHTML,
+              inner: tpl.innerHTML,
+              cloneOuter: clone.outerHTML,
+              cloneInner: clone.innerHTML,
+              cloneText: clone.content.querySelector('b').textContent,
+              cloneIndependent: clone.content.querySelector('b') !== tpl.content.querySelector('b')
+            };
+            clone.content.querySelector('b').textContent = 'y';
+            window.__tplHtml.originalAfter = tpl.content.querySelector('b').textContent;
+        "##;
+        let res = run_modern_script(doc.clone(), "https://example.test/", &mut host, src);
+        assert!(res.is_ok(), "res={res:?} logs={:?}", host.logs);
+        assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+        let eval = |code: &str, host: &mut JsHost| -> String {
+            run_modern_script(doc.clone(), "https://example.test/", host, code).unwrap_or_default()
+        };
+        assert_eq!(eval("window.__tplHtml.outer", &mut host), "<template id=\"t\"><b>x</b></template>");
+        assert_eq!(eval("window.__tplHtml.inner", &mut host), "<b>x</b>");
+        assert_eq!(eval("window.__tplHtml.cloneOuter", &mut host), "<template id=\"t\"><b>x</b></template>");
+        assert_eq!(eval("window.__tplHtml.cloneInner", &mut host), "<b>x</b>");
+        assert_eq!(eval("window.__tplHtml.cloneText", &mut host), "x");
+        assert_eq!(eval("String(window.__tplHtml.cloneIndependent)", &mut host), "true");
+        assert_eq!(eval("window.__tplHtml.originalAfter", &mut host), "x");
+    }
+
+    #[test]
+    fn boa_fidelity_adopted_stylesheets_apply_to_rust_layout() {
+        let doc = Rc::new(RefCell::new(Document::parse(
+            "<html><head></head><body><div id=\"box\"><span>Hi</span></div></body></html>",
+        )));
+        let mut host = JsHost::default();
+        let eval = |code: &str, host: &mut JsHost| -> String {
+            let res = run_modern_script(doc.clone(), "https://example.test/", host, code);
+            assert!(res.is_ok(), "res={res:?} logs={:?}", host.logs);
+            assert_eq!(host.last_error, None, "logs={:?}", host.logs);
+            res.unwrap_or_default()
+        };
+        let layout_probe = || -> (f32, String) {
+            let d = doc.borrow();
+            let scene = crate::layout::layout(&d, 800.0);
+            scene
+                .boxes
+                .iter()
+                .find_map(|b| match &b.kind {
+                    crate::scene::BoxKind::Text { text, color, .. } if text.contains("Hi") => {
+                        Some((b.w, color.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or((-1.0, String::new()))
+        };
+
+        let out = eval(
+            r##"
+              var sheet = new CSSStyleSheet();
+              sheet.replaceSync('#box { color: red; width: 100px; }');
+              document.adoptedStyleSheets = [sheet];
+              window.__adoptLayout = [
+                document.styleSheets.length,
+                document.querySelectorAll('style').length,
+                document.getElementsByTagName('style').length,
+                document.adoptedStyleSheets.length
+              ].join('|');
+            "##,
+            &mut host,
+        );
+        assert_eq!(out, "0|0|0|1");
+        assert_eq!(eval("window.__adoptLayout", &mut host), "0|0|0|1");
+        let (w, color) = layout_probe();
+        assert!((w - 100.0).abs() < 0.5, "adopted width={w}");
+        assert_eq!(color, "#ff453a");
+
+        eval("var sheet = document.adoptedStyleSheets[0]; sheet.insertRule('#box { color: blue; width: 140px; }', 1);", &mut host);
+        let (w, color) = layout_probe();
+        assert!((w - 140.0).abs() < 0.5, "insertRule width={w}");
+        assert_eq!(color, "#0a84ff");
+
+        eval("document.adoptedStyleSheets[0].deleteRule(1);", &mut host);
+        let (w, color) = layout_probe();
+        assert!((w - 100.0).abs() < 0.5, "deleteRule width={w}");
+        assert_eq!(color, "#ff453a");
+
+        eval("document.adoptedStyleSheets[0].replaceSync('#box { color: #00aa00; width: 80px; }');", &mut host);
+        let (w, color) = layout_probe();
+        assert!((w - 80.0).abs() < 0.5, "replaceSync width={w}");
+        assert_eq!(color, "#00aa00");
+
+        eval("document.adoptedStyleSheets[0].addRule('#box', 'width: 60px;');", &mut host);
+        let (w, _) = layout_probe();
+        assert!((w - 60.0).abs() < 0.5, "addRule width={w}");
+        eval("document.adoptedStyleSheets[0].removeRule(1);", &mut host);
+        let (w, _) = layout_probe();
+        assert!((w - 80.0).abs() < 0.5, "removeRule width={w}");
+
+        eval("document.adoptedStyleSheets = [];", &mut host);
+        let (w, _) = layout_probe();
+        assert!((w - 80.0).abs() > 0.5, "empty adopted sheets should clear width, got {w}");
+        assert_eq!(
+            eval(
+                "[document.styleSheets.length, document.querySelectorAll('style').length, document.adoptedStyleSheets.length].join('|')",
+                &mut host,
+            ),
+            "0|0|0",
+        );
+    }
 
     #[test]
     fn boa_perf_hot_paths_benchmark_and_budget() {

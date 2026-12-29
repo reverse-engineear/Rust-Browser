@@ -43,9 +43,11 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   preserved as serialized HTML; doctype/SVG/MathML namespace and original tag
   metadata; `scripting_enabled = true`; raw-text serialization fixes.
 - Gaps: comments omitted from arena `NodeKind`; `<template>` content is not a
-  live fragment tree in Rust (JS side has template content sync); DOM live
-  collections and some mutation semantics only approximated in JS prelude;
-  `<template>` outerHTML serializer omission.
+  live fragment tree in Rust (JS side has template content sync, and Rust
+  serialization now includes `template_contents` for outerHTML/innerHTML);
+  DOM live collections and some mutation semantics only approximated in JS
+  prelude; `Element.children`/`childNodes` now correctly separate elements from
+  text nodes.
 
 ### 2.2 JavaScript engine (`engine/src/js/`)
 
@@ -61,7 +63,9 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
 - Gaps: no JIT; heavy pages slow; not full ECMAScript/Web API conformance;
   WebRTC/WebAudio page-side native bridge limited; WASM SIMD/threads/GC/
   exceptions/component-model missing; full URL/WHATWG and DOM quirks remain;
-  CSSOM/adopted stylesheets do not drive Rust layout.
+  adopted stylesheets are synced into a hidden style node consumed by Rust
+  layout (set/replace/insert/delete rules), with cascade ordering caveats;
+  external/shadow-root adopted stylesheets remain limited.
 
 ### 2.3 CSS parsing, cascade, layout (`layout.rs`, `css_compat.rs`)
 
@@ -76,7 +80,9 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   style/layout invalidation; missing/approximate CSS specs (complete table
   formatting, complex text/inline fragmentation, some transforms/animations,
   clip-path/mask/filter execution in shell, `display:contents` table edge
-  cases, external/adopted shadow styles, exact font metrics/shaping in Rust).
+  cases, external shadow styles, exact font metrics/shaping in Rust).
+  Scroll behavior in the shell now supports CSS `scroll-behavior: smooth` /
+  scroll options (eased 280ms animation) and root horizontal scrolling.
 - Performance: full-page layout per mutation; known bottlenecks being
   optimized in phase performance work.
 
@@ -91,10 +97,11 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   `CustomPainter` path; software Canvas/WebGL/WebGPU + optional Flutter
   FragmentProgram helper (`canvas_painter.dart`, `lib/canvas/`), not a
   browser-wide GPU renderer.
-- Gaps: no Rust `wgpu` renderer/surface; no typed `DisplayList` commands; no
-  incremental paint invalidation across all layers; scene box model encodes
-  paint properties often as strings; Flutter shell still owns image/text
-  rendering.
+- Gaps: no live platform `wgpu` surface (offscreen prototype is feature-gated);
+  no incremental paint invalidation across all layers; scene box model encodes
+  paint properties often as strings; Flutter shell remains the production
+  renderer while the optional wgpu prototype adds filters/masks/clip-path and
+  multi-face text.
 
 ### 2.5 Networking and web security (`app/lib/net/`, `security/`)
 
@@ -109,11 +116,16 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   module fix, HTTP/3/QUIC/TLS 1.3 pure-Dart stack with X.509 verifier, PTO/key
   update and opt-in PageLoader routing.
 - Gaps: HTTP/3 default disabled (`ProtocolCapabilities.http3Supported` false),
-  no live external H3 interop/connection pooling evidence; CSP directives
-  incomplete (no full frame/object/media/font/base-uri/form-action/reporting);
-  HSTS not persisted; DoH/DoT absent; TLS stack lacks full X.509 edge cases
-  (RSA-PSS certs, DSA, P-521, Ed448, CRL/OCSP/CT); no full process boundary
-  enforcing origin policy across renderers; live smoke shows site timeouts.
+  no live external H3 interop/connection pooling evidence; CSP now parses and
+  enforces frame/child/worker/manifest/font/media/object-src, base-uri,
+  form-action, frame-ancestors and exposes report-uri/report-to (report
+  transmission not implemented); HSTS is persisted atomically alongside the
+  cache; Content-Encoding decoder handles gzip/x-gzip/zlib-or-raw deflate on
+  HTTP/1.1/h2/h3 (Brotli not decoded); CT SCT-list structure parser added but
+  signature/inclusion verification absent; DoH/DoT absent; TLS stack lacks full
+  X.509 edge cases (RSA-PSS certs, DSA, P-521, Ed448, CRL/OCSP/CT); no full
+  process boundary enforcing origin policy across renderers; live smoke shows
+  site timeouts.
 
 ### 2.6 Media, DRM, audio
 
@@ -259,19 +271,25 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   decode via `upload_encoded_image`, and native text shaping/rasterization/
   glyph-atlas quads through `text_engine` (`set_font_database`/
   `load_system_fonts`); batching/caps/resize/device-loss recovery. Evidence:
-  **12 renderer unit tests** (including native text/path/decoded-image pixel
-  tests) + 3 `wgpu_proto` integration tests + real layout-to-wgpu readback test;
+  **15 renderer unit tests** (including native text/path/decoded-image pixel
+  tests, CSS filter/mask/clip-path pixels, and scene font-style selection) + 3
+  `wgpu_proto` integration tests + real layout-to-wgpu readback test;
   `wgpu_probe --scene integrated` 640×480 passes imageDecodeOk/svgPathOk/
   textOk on llvmpipe **CPU** Vulkan (checksum `83ab83de8246dc78`, frame median
   10.88 ms, CPU prepare 858 µs, render 713 µs, readback 9.33 ms; see
-  `docs/PERFORMANCE_BASELINE.md` §2c).
-- **Support modules now wired into wgpu:** `text_engine.rs` 6 tests (fontdue +
-  rustybuzz + unicode-bidi, wrapping/alignment, bounded dirty/LRU glyph atlas;
-  DejaVu/FreeSans; no Bengali font available), `image_cache.rs` 21 tests,
-  `path_tessellator.rs` 9 tests. Limitations: renderer uses one configured
-  font face (no family/bold/italic matching, subpixel/color glyphs or Bengali
-  verification here), full-screen atlas uploads on dirty, 1024² atlas, and
-  filters/masks/layers remain unimplemented.
+  `docs/PERFORMANCE_BASELINE.md` §2c). Added composable CSS color filters
+  (grayscale/sepia/saturate/invert/brightness/contrast/opacity), linear/radial
+  gradient masks, and `clip-path` inset/circle handling.
+- **Support modules now wired into wgpu:** `text_engine.rs` 7 tests (fontdue +
+  rustybuzz + unicode-bidi, wrapping/alignment, bounded dirty/LRU glyph atlas,
+  multi-face family/weight/style matching and fallback; DejaVu/FreeSans; no
+  Bengali font available), `image_cache.rs` 21 tests, `path_tessellator.rs` 9
+  tests. Limitations: intermediate font weights are not propagated from layout
+  (bold/italic booleans only), no per-glyph fallback/Bengali/color emoji or
+  subpixel glyphs, full-screen atlas uploads on dirty, 1024² atlas,
+  blur/drop-shadow/hue-rotate filters, multi-stop/url/conic masks,
+  polygon/ellipse clip-path and isolated group layers/backdrop-filter remain
+  unimplemented.
 - **Platform GPU surface (partial Phase 3):** Rust `gpu_surface` 13 tests +
   Flutter 23 tests; Linux `FlPixelBufferTexture` readback plugin passes 178
   static checks including g++ syntax. Not runtime-tested on X11/Wayland, not

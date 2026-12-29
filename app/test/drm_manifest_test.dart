@@ -346,8 +346,15 @@ video.m3u8
   });
 
   test('MP4-wrapped wvtt subtitle extraction (fMP4 fixture)', () {
-    final init = File('/root/rust_browser/testdata/mp4_subs/s_init.mp4').readAsBytesSync();
-    final seg = File('/root/rust_browser/testdata/mp4_subs/s_1.m4s').readAsBytesSync();
+    String fixturePath(String name) {
+      for (final base in <String>['../testdata/mp4_subs', 'testdata/mp4_subs']) {
+        final candidate = File('$base/$name');
+        if (candidate.existsSync()) return candidate.path;
+      }
+      throw StateError('testdata/mp4_subs/$name not found');
+    }
+    final init = File(fixturePath('s_init.mp4')).readAsBytesSync();
+    final seg = File(fixturePath('s_1.m4s')).readAsBytesSync();
     final data = Uint8List(init.length + seg.length)
       ..setAll(0, init)
       ..setAll(init.length, seg);

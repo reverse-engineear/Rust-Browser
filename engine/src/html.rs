@@ -1030,8 +1030,18 @@ impl Document {
     pub fn inner_html(&self, id: usize) -> String {
         let mut out = String::new();
         if let Some(node) = self.nodes.get(id) {
-            for &c in &node.children {
-                self.serialize_node(c, &mut out);
+            if self.tag(id) == Some("template") {
+                if let Some(content) = self.template_contents.get(&id) {
+                    out.push_str(content);
+                } else {
+                    for &c in &node.children {
+                        self.serialize_node(c, &mut out);
+                    }
+                }
+            } else {
+                for &c in &node.children {
+                    self.serialize_node(c, &mut out);
+                }
             }
         }
         out
@@ -1082,8 +1092,18 @@ impl Document {
                 }
                 out.push('>');
                 if !VOID_TAGS.contains(&tag.as_str()) {
-                    for &c in &node.children {
-                        self.serialize_node(c, out);
+                    if tag == "template" {
+                        if let Some(content) = self.template_contents.get(&id) {
+                            out.push_str(content);
+                        } else {
+                            for &c in &node.children {
+                                self.serialize_node(c, out);
+                            }
+                        }
+                    } else {
+                        for &c in &node.children {
+                            self.serialize_node(c, out);
+                        }
                     }
                     out.push_str("</");
                     out.push_str(tag);
@@ -1746,6 +1766,23 @@ mod tests {
         assert!(doc.query_selector(doc.root, "script").is_none());
         assert!(crate::js::inline_scripts(&doc).is_empty());
         assert_eq!(doc.find_first("p").map(|p| doc.text_content(p)).as_deref(), Some("Light"));
+    }
+
+    #[test]
+    fn template_outer_html_and_inner_html_include_contents() {
+        let doc = Document::parse(
+            "<body><div id=\"host\"><template id=\"t\"><b>x</b></template></div></body>",
+        );
+        let tpl = doc.query_selector(doc.root, "#t").expect("template");
+        assert!(doc.find_first("b").is_none(), "template contents stay inert");
+        assert_eq!(doc.template_content_html(tpl), Some("<b>x</b>"));
+        assert_eq!(doc.inner_html(tpl), "<b>x</b>");
+        assert_eq!(
+            doc.outer_html(tpl),
+            "<template id=\"t\"><b>x</b></template>"
+        );
+        let host = doc.query_selector(doc.root, "#host").unwrap();
+        assert_eq!(doc.inner_html(host), "<template id=\"t\"><b>x</b></template>");
     }
 
     #[test]

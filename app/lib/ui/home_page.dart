@@ -7997,6 +7997,22 @@ class _ScrollbarOverlayPainter extends CustomPainter {
       (oldDelegate.viewportHeight - viewportHeight).abs() > 1e-6;
 }
 
+class _SmoothScrollTarget {
+  final int domId;
+  final double fromX;
+  final double fromY;
+  final double toX;
+  final double toY;
+
+  const _SmoothScrollTarget({
+    required this.domId,
+    required this.fromX,
+    required this.fromY,
+    required this.toX,
+    required this.toY,
+  });
+}
+
 class _CompositedPage extends StatefulWidget {
   final _PageView page;
   final EngineScene scene;
@@ -8019,9 +8035,10 @@ class _CompositedPage extends StatefulWidget {
 }
 
 class _CompositedPageState extends State<_CompositedPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const SceneCompositor _compositor = SceneCompositor();
   static const double _dragSlop = 4.0;
+  static const double _smoothScrollDurationMs = 280.0;
 
   ScenePlan? _plan;
   SceneDamage? _damage;
@@ -8066,16 +8083,21 @@ class _CompositedPageState extends State<_CompositedPage>
   final Map<int, SceneOffset> _scrollOverrides = {};
 
   late final Ticker _inertiaTicker;
+  late final Ticker _smoothScrollTicker;
   final ScrollInertiaTracker _inertia = ScrollInertiaTracker();
   double _lastInertiaElapsedMs = 0.0;
   List<int>? _dragChain;
   List<int>? _inertiaChain;
+  final ScrollController _rootScrollXController = ScrollController();
+  final Map<int, _SmoothScrollTarget> _smoothScrollTargets = {};
 
   bool _pushScheduled = false;
   bool _drainScheduled = false;
   bool _applyingScrollRequests = false;
   String? _lastPushedScrollPayload;
   double _fallbackRootMaxScrollY = 0.0;
+  double _fallbackRootMaxScrollX = 0.0;
+  double _fallbackRootContentWidth = 0.0;
   double _viewportWidth = 0.0;
   double _viewportHeight = 0.0;
 
@@ -8083,7 +8105,9 @@ class _CompositedPageState extends State<_CompositedPage>
   void initState() {
     super.initState();
     _inertiaTicker = createTicker(_onInertiaTick);
+    _smoothScrollTicker = createTicker(_onSmoothScrollTick);
     widget.page.scrollController.addListener(_onRootScrollChanged);
+    _rootScrollXController.addListener(_onRootScrollChanged);
     widget.scrollBridge?.attach(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -8107,13 +8131,21 @@ class _CompositedPageState extends State<_CompositedPage>
       _stopInertia();
       _dragChain = null;
     }
+    if (oldWidget.page.baseUrl != widget.page.baseUrl) {
+      _stopSmoothScroll();
+      if (_rootScrollXController.hasClients) _rootScrollXController.jumpTo(0);
+    }
   }
 
   @override
   void dispose() {
     _stopInertia();
+    _stopSmoothScroll();
     _inertiaTicker.dispose();
+    _smoothScrollTicker.dispose();
     widget.page.scrollController.removeListener(_onRootScrollChanged);
+    _rootScrollXController.removeListener(_onRootScrollChanged);
+    _rootScrollXController.dispose();
     widget.scrollBridge?.detach(this);
     _scrollOverrides.clear();
     super.dispose();
@@ -8124,6 +8156,15 @@ class _CompositedPageState extends State<_CompositedPage>
     if (controller.hasClients) {
       try {
         return controller.offset;
+      } catch (_) {}
+    }
+    return 0.0;
+  }
+
+  double get _rootScrollX {
+    if (_rootScrollXController.hasClients) {
+      try {
+        return _rootScrollXController.offset;
       } catch (_) {}
     }
     return 0.0;
@@ -8141,6 +8182,16 @@ class _CompositedPageState extends State<_CompositedPage>
       }
     }
     return math.max(0.0, _fallbackRootMaxScrollY);
+  }
+
+  double get _rootMaxScrollX {
+    if (_rootScrollXController.hasClients) {
+      try {
+        final max = _rootScrollXController.position.maxScrollExtent;
+        if (max.isFinite) return math.max(0.0, max);
+      } catch (_) {}
+    }
+    return math.max(0.0, _fallbackRootMaxScrollX);
   }
 
   void _onRootScrollChanged() {
@@ -8173,11 +8224,15 @@ class _CompositedPageState extends State<_CompositedPage>
   }) {
     final engine = widget.page.engine;
     if (engine == null || !engine.supportsScrollSync) return;
+    final contentWidth = math.max(
+      widget.scene.width,
+      _fallbackRootContentWidth,
+    );
     final payload = buildScrollOffsetPayload(
       _scrollState,
-      rootX: 0.0,
+      rootX: clampScrollOffset(_rootScrollX, _rootMaxScrollX),
       rootY: clampScrollOffset(_rootScrollY, _rootMaxScrollY),
-      rootScrollWidth: _viewportWidth > 0 ? widget.scene.width : null,
+      rootScrollWidth: _viewportWidth > 0 ? contentWidth : null,
       rootScrollHeight: _viewportWidth > 0 ? widget.scene.height : null,
       clientWidth: _viewportWidth > 0 ? _viewportWidth : null,
       clientHeight: _viewportHeight > 0 ? _viewportHeight : null,
@@ -8201,14 +8256,24 @@ class _CompositedPageState extends State<_CompositedPage>
         final requests = parseSceneScrollRequests(raw);
         if (requests.isEmpty) break;
         handledAny = true;
+        final rootX = _rootScrollX;
         final rootY = _rootScrollY;
+        final immediate = <SceneScrollRequest>[];
+        final smooth = <SceneScrollRequest>[];
+        for (final req in requests) {
+          if (req.isSmooth) {
+            smooth.add(req);
+          } else {
+            immediate.add(req);
+          }
+        }
         final result = applySceneScrollRequests(
           state: _scrollState,
-          rootScrollX: 0.0,
+          rootScrollX: rootX,
           rootScrollY: rootY,
-          rootMaxScrollX: 0.0,
+          rootMaxScrollX: _rootMaxScrollX,
           rootMaxScrollY: _rootMaxScrollY,
-          requests: requests,
+          requests: immediate,
         );
         final stateChanged = !identical(result.state, _scrollState);
         if (stateChanged) {
@@ -8223,6 +8288,13 @@ class _CompositedPageState extends State<_CompositedPage>
             _scrollState = result.state;
           }
         }
+        if ((result.rootScrollX - rootX).abs() > 1e-6 &&
+            _rootScrollXController.hasClients) {
+          final target = clampScrollOffset(result.rootScrollX, _rootMaxScrollX);
+          if ((_rootScrollXController.offset - target).abs() > 1e-6) {
+            _rootScrollXController.jumpTo(target);
+          }
+        }
         if ((result.rootScrollY - rootY).abs() > 1e-6) {
           final controller = widget.page.scrollController;
           if (controller.hasClients) {
@@ -8232,6 +8304,7 @@ class _CompositedPageState extends State<_CompositedPage>
             }
           }
         }
+        if (smooth.isNotEmpty) _startSmoothScrollRequests(smooth);
         // Push the clamped shell state back so JS getters match actual render.
         _pushScrollOffsetsToEngine(force: true, scheduleDrain: false);
       }
@@ -8239,6 +8312,108 @@ class _CompositedPageState extends State<_CompositedPage>
       _applyingScrollRequests = false;
     }
     return handledAny;
+  }
+
+  void _stopSmoothScroll() {
+    _smoothScrollTargets.clear();
+    if (_smoothScrollTicker.isActive) _smoothScrollTicker.stop();
+  }
+
+  void _startSmoothScrollRequests(List<SceneScrollRequest> requests) {
+    _stopInertia();
+    for (final req in requests) {
+      if (req.domId == 0) {
+        final fromX = clampScrollOffset(_rootScrollX, _rootMaxScrollX);
+        final fromY = clampScrollOffset(_rootScrollY, _rootMaxScrollY);
+        final toX = clampScrollOffset(req.x, _rootMaxScrollX);
+        final toY = clampScrollOffset(req.y, _rootMaxScrollY);
+        if ((toX - fromX).abs() <= 1e-6 && (toY - fromY).abs() <= 1e-6) {
+          continue;
+        }
+        _smoothScrollTargets[0] = _SmoothScrollTarget(
+          domId: 0,
+          fromX: fromX,
+          fromY: fromY,
+          toX: toX,
+          toY: toY,
+        );
+      } else {
+        final c = _scrollState.containerForDomId(req.domId) ??
+            _scrollState.containerForKey(req.domId);
+        if (c == null) continue;
+        final fromX = c.scrollX;
+        final fromY = c.scrollY;
+        final toX = clampScrollOffset(req.x, c.maxScrollX);
+        final toY = clampScrollOffset(req.y, c.maxScrollY);
+        if ((toX - fromX).abs() <= 1e-6 && (toY - fromY).abs() <= 1e-6) {
+          continue;
+        }
+        _smoothScrollTargets[c.domId] = _SmoothScrollTarget(
+          domId: c.domId,
+          fromX: fromX,
+          fromY: fromY,
+          toX: toX,
+          toY: toY,
+        );
+      }
+    }
+    if (_smoothScrollTargets.isEmpty) return;
+    // Restart the ticker so retargeting mid-animation starts a fresh 280ms
+    // curve from the current offsets instead of jumping near the end.
+    if (_smoothScrollTicker.isActive) _smoothScrollTicker.stop();
+    _smoothScrollTicker.start();
+  }
+
+  void _onSmoothScrollTick(Duration elapsed) {
+    if (!mounted || _smoothScrollTargets.isEmpty) {
+      _stopSmoothScroll();
+      return;
+    }
+    final elapsedMs = elapsed.inMicroseconds / 1000.0;
+    final t = (elapsedMs / _smoothScrollDurationMs).clamp(0.0, 1.0).toDouble();
+    final done = t >= 1.0;
+    var nextState = _scrollState;
+    var containersChanged = false;
+    var rootX = clampScrollOffset(_rootScrollX, _rootMaxScrollX);
+    var rootY = clampScrollOffset(_rootScrollY, _rootMaxScrollY);
+    final targets = _smoothScrollTargets.values.toList(growable: false);
+    for (final target in targets) {
+      final nx = smoothScrollOffset(target.fromX, target.toX, t);
+      final ny = smoothScrollOffset(target.fromY, target.toY, t);
+      if (target.domId == 0) {
+        rootX = clampScrollOffset(nx, _rootMaxScrollX);
+        rootY = clampScrollOffset(ny, _rootMaxScrollY);
+      } else {
+        final c = nextState.containerForDomId(target.domId) ??
+            nextState.containerForKey(target.domId);
+        if (c == null) continue;
+        final updated = nextState.withContainerOffset(c.key, nx, ny);
+        if (!identical(updated, nextState)) {
+          nextState = updated;
+          containersChanged = true;
+        }
+      }
+    }
+    if (containersChanged) {
+      for (final c in nextState.containers.values) {
+        _scrollOverrides[c.key] = SceneOffset(c.scrollX, c.scrollY);
+      }
+      if (mounted) {
+        setState(() {
+          _scrollState = nextState;
+        });
+      } else {
+        _scrollState = nextState;
+      }
+    }
+    _setRootScroll(rootX, rootY);
+    if (done) {
+      _smoothScrollTargets.clear();
+      _stopSmoothScroll();
+      _scheduleScrollOffsetsPush();
+    } else {
+      _pushScrollOffsetsToEngine(force: false, scheduleDrain: false);
+    }
   }
 
   SceneScrollState _ensureScrollState(EngineScene scene) {
@@ -8276,12 +8451,20 @@ class _CompositedPageState extends State<_CompositedPage>
     return _scrollTransformsCache;
   }
 
-  void _setRootScroll(double y) {
+  void _setRootScroll(double x, double y) {
     final controller = widget.page.scrollController;
-    if (!controller.hasClients) return;
-    final target = clampScrollOffset(y, _rootMaxScrollY);
-    if ((controller.offset - target).abs() <= 1e-6) return;
-    controller.jumpTo(target);
+    if (controller.hasClients) {
+      final targetY = clampScrollOffset(y, _rootMaxScrollY);
+      if ((controller.offset - targetY).abs() > 1e-6) {
+        controller.jumpTo(targetY);
+      }
+    }
+    if (_rootScrollXController.hasClients) {
+      final targetX = clampScrollOffset(x, _rootMaxScrollX);
+      if ((_rootScrollXController.offset - targetX).abs() > 1e-6) {
+        _rootScrollXController.jumpTo(targetX);
+      }
+    }
   }
 
   void _applyScrollResult(SceneScrollDragResult result) {
@@ -8301,7 +8484,7 @@ class _CompositedPageState extends State<_CompositedPage>
         _scrollState = result.state;
       }
     }
-    if (result.rootChanged) _setRootScroll(result.rootScrollY);
+    if (result.rootChanged) _setRootScroll(result.rootScrollX, result.rootScrollY);
     if (stateChanged || result.rootChanged) _scheduleScrollOffsetsPush();
   }
 
@@ -8363,9 +8546,9 @@ class _CompositedPageState extends State<_CompositedPage>
     if (step.dx.abs() > 1e-6 || step.dy.abs() > 1e-6) {
       final result = applySceneScrollDrag(
         state: _scrollState,
-        rootScrollX: 0.0,
+        rootScrollX: _rootScrollX,
         rootScrollY: _rootScrollY,
-        rootMaxScrollX: 0.0,
+        rootMaxScrollX: _rootMaxScrollX,
         rootMaxScrollY: _rootMaxScrollY,
         dx: step.dx,
         dy: step.dy,
@@ -8398,9 +8581,9 @@ class _CompositedPageState extends State<_CompositedPage>
     final chainKeys = [for (final c in chain) c.key];
     final preview = applySceneScrollDrag(
       state: _scrollState,
-      rootScrollX: 0.0,
+      rootScrollX: _rootScrollX,
       rootScrollY: rootY,
-      rootMaxScrollX: 0.0,
+      rootMaxScrollX: _rootMaxScrollX,
       rootMaxScrollY: _rootMaxScrollY,
       dx: delta.dx,
       dy: delta.dy,
@@ -8412,9 +8595,9 @@ class _CompositedPageState extends State<_CompositedPage>
       _stopInertia();
       final result = applySceneScrollDrag(
         state: _scrollState,
-        rootScrollX: 0.0,
+        rootScrollX: _rootScrollX,
         rootScrollY: _rootScrollY,
-        rootMaxScrollX: 0.0,
+        rootMaxScrollX: _rootMaxScrollX,
         rootMaxScrollY: _rootMaxScrollY,
         dx: delta.dx,
         dy: delta.dy,
@@ -8856,15 +9039,19 @@ class _CompositedPageState extends State<_CompositedPage>
     return Positioned.fill(
       child: IgnorePointer(
         child: AnimatedBuilder(
-          animation: widget.page.scrollController,
+          animation: Listenable.merge([
+            widget.page.scrollController,
+            _rootScrollXController,
+          ]),
           builder: (context, _) {
+            final rootX = clampScrollOffset(_rootScrollX, _rootMaxScrollX);
             final rootY = clampScrollOffset(_rootScrollY, _rootMaxScrollY);
             return CustomPaint(
               painter: _ScrollbarOverlayPainter(
                 scrollState: _scrollState,
-                rootScrollX: 0.0,
+                rootScrollX: rootX,
                 rootScrollY: rootY,
-                rootMaxScrollX: 0.0,
+                rootMaxScrollX: _rootMaxScrollX,
                 rootMaxScrollY: _rootMaxScrollY,
                 viewportWidth: viewportWidth,
                 viewportHeight: viewportHeight,
@@ -8908,6 +9095,15 @@ class _CompositedPageState extends State<_CompositedPage>
                 math.max(contentHeight + 120.0, viewportHeight);
             _fallbackRootMaxScrollY =
                 math.max(0.0, totalHeight - viewportHeight);
+            var contentWidth = math.max(scene.width, viewportWidth);
+            for (final b in scene.boxes) {
+              if (b.fixed || !b.w.isFinite || !b.x.isFinite) continue;
+              final right = b.x + b.w;
+              if (right.isFinite && right > contentWidth) contentWidth = right;
+            }
+            _fallbackRootContentWidth = contentWidth;
+            _fallbackRootMaxScrollX =
+                math.max(0.0, contentWidth - viewportWidth);
             final tiles = <Widget>[
               for (final tile in plan.tiles)
                 if (tile.hasContent) _tileWidget(tile, scrollTransforms),
@@ -8920,7 +9116,7 @@ class _CompositedPageState extends State<_CompositedPage>
               page.highlightBoxId,
               transforms: scrollTransforms,
             );
-            final scroll = SingleChildScrollView(
+            final verticalScroll = SingleChildScrollView(
               controller: page.scrollController,
               // Pointer drag/wheel/fling is driven by SceneScrollDragDetector
               // so nested scroll containers and root chaining share one path.
@@ -8928,7 +9124,7 @@ class _CompositedPageState extends State<_CompositedPage>
               child: RepaintBoundary(
                 key: page.captureKey,
                 child: SizedBox(
-                  width: scene.width,
+                  width: contentWidth,
                   height: totalHeight,
                   child: Listener(
                     behavior: HitTestBehavior.opaque,
@@ -8943,6 +9139,16 @@ class _CompositedPageState extends State<_CompositedPage>
                     ),
                   ),
                 ),
+              ),
+            );
+            final scroll = SingleChildScrollView(
+              controller: _rootScrollXController,
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              child: SizedBox(
+                width: contentWidth,
+                height: viewportHeight,
+                child: verticalScroll,
               ),
             );
             final configuredScroll = ScrollConfiguration(

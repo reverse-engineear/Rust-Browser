@@ -869,19 +869,39 @@ class SceneScrollRequest {
   final int domId;
   final double x;
   final double y;
+  /// `smooth` requests animate to the target (CSS `scroll-behavior: smooth`
+  /// or `scrollTo({behavior: 'smooth'})`); `auto` jumps immediately.
+  final String behavior;
 
   const SceneScrollRequest({
     required this.domId,
     required this.x,
     required this.y,
+    this.behavior = 'auto',
   });
+
+  bool get isSmooth => behavior == 'smooth';
 
   factory SceneScrollRequest.fromJson(Map<String, dynamic> j) => SceneScrollRequest(
         domId: (j['domId'] as num?)?.toInt() ?? 0,
         x: (j['x'] as num?)?.toDouble() ?? 0.0,
         y: (j['y'] as num?)?.toDouble() ?? 0.0,
+        behavior: (j['behavior'] ?? 'auto').toString().toLowerCase() == 'smooth'
+            ? 'smooth'
+            : 'auto',
       );
 }
+
+/// Cubic ease-out used by JS-initiated smooth scrolling.
+double smoothScrollEase(double t) {
+  final x = t.clamp(0.0, 1.0).toDouble();
+  final inv = 1.0 - x;
+  return 1.0 - inv * inv * inv;
+}
+
+/// Interpolates between [from] and [to] using the smooth-scroll easing.
+double smoothScrollOffset(double from, double to, double t) =>
+    from + (to - from) * smoothScrollEase(t);
 
 /// Parses the JSON array returned by `engine_js_drain_scroll_requests`.
 /// Malformed input is ignored (returns an empty list).

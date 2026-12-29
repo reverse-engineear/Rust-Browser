@@ -377,8 +377,9 @@ pub extern "C" fn engine_apply_scroll_offsets(
 
 /// Returns a JSON array of scroll requests queued by page JavaScript
 /// (`scrollTop`/`scrollLeft` setters, `scrollTo`/`scrollBy`, `scrollIntoView`).
-/// Each item is `{domId, x, y}` with `domId == 0` targeting the root viewport.
-/// The queue is drained atomically and bounded in the JS prelude.
+/// Each item is `{domId, x, y, behavior}` with `domId == 0` targeting the root
+/// viewport and `behavior` either `auto` or `smooth` (CSS `scroll-behavior` or
+/// scroll options). The queue is drained atomically and bounded in the JS prelude.
 #[no_mangle]
 pub extern "C" fn engine_js_drain_scroll_requests(e: *mut Engine) -> *mut c_char {
     if e.is_null() {

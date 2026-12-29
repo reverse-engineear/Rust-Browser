@@ -9,6 +9,11 @@
 //!   (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`,
 //!   `plus-lighter`). `overlay` is composited through an offscreen scratch
 //!   layer because it is not expressible with fixed-function blending.
+//! * Per-box CSS color filters (`grayscale`, `sepia`, `saturate`, `invert`,
+//!   `brightness`, `contrast`, `opacity`, composable in declaration order)
+//!   via a per-vertex 3x4 color matrix, gradient `mask-image` alpha
+//!   (linear/radial two-stop approximation) in the fragment shaders, and
+//!   `clip-path` `inset()`/`circle()` via the clip stack.
 //! * Clip stack (`ClipRect` with optional rounded corners, scissor AABB plus
 //!   exact inverse-transformed SDF mask, up to [`MAX_CLIPS`] nested clips).
 //! * 2D affine transforms (`PushTransform`/`PopLayer`), including rotation,
@@ -23,10 +28,12 @@
 //!   [`WgpuRenderer::upload_encoded_image`] decodes PNG/JPEG/WebP/GIF through
 //!   the `image_cache` module before upload; raw RGBA upload remains available.
 //! * Text: optional `text_engine` integration (`set_font_database` /
-//!   `load_system_fonts`) shapes text with rustybuzz + unicode-bidi, rasterizes
-//!   glyphs with fontdue into a bounded alpha glyph atlas uploaded as an RGBA
-//!   texture, and draws glyph quads through the texture pipeline. Without a
-//!   configured font database, text boxes paint their background only.
+//!   `load_system_fonts`) matches scene `font-family`/`bold`/`italic` against
+//!   multi-face family/weight/style metadata (with family-list and cross-family
+//!   fallback), shapes text with rustybuzz + unicode-bidi, rasterizes glyphs
+//!   with fontdue into a bounded alpha glyph atlas uploaded as an RGBA texture,
+//!   and draws glyph quads through the texture pipeline. Without a configured
+//!   font database, text boxes paint their background only.
 //! * Per-frame batched vertex/index buffers + dynamic uniform batches keyed by
 //!   clip state, pipeline/blend pipeline cache, bounded vertex/index/texture
 //!   caps, resize recreation, device-loss recovery that preserves texture
@@ -42,8 +49,8 @@ use crate::renderer::{
 };
 use crate::scene::{BoxKind, SceneBox, SvgShape};
 use crate::text_engine::{
-    AtlasGlyph, FontDatabase, GlyphAtlas, GlyphKey, ShapedGlyph, TextAlign, TextDirection,
-    TextEngine, TextStyle,
+    AtlasGlyph, FontDatabase, FontQuery, GlyphAtlas, GlyphKey, ShapedGlyph, TextAlign,
+    TextDirection, TextEngine, TextStyle,
 };
 use lyon::tessellation::FillRule;
 use std::borrow::Cow;
@@ -235,6 +242,11 @@ struct VertexInput {
     @location(6) radii: vec4<f32>,
     @location(7) size: vec2<f32>,
     @location(8) params: vec4<f32>,
+    @location(9) filter0: vec4<f32>,
+    @location(10) filter1: vec4<f32>,
+    @location(11) filter2: vec4<f32>,
+    @location(12) mask: vec4<f32>,
+    @location(13) mask_uv: vec2<f32>,
 };
 struct VertexOutput {
     @builtin(position) clip_pos: vec4<f32>,
@@ -246,6 +258,11 @@ struct VertexOutput {
     @location(5) radii: vec4<f32>,
     @location(6) size: vec2<f32>,
     @location(7) params: vec4<f32>,
+    @location(8) filter0: vec4<f32>,
+    @location(9) filter1: vec4<f32>,
+    @location(10) filter2: vec4<f32>,
+    @location(11) mask: vec4<f32>,
+    @location(12) mask_uv: vec2<f32>,
 };
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
@@ -261,7 +278,34 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.radii = in.radii;
     out.size = in.size;
     out.params = in.params;
+    out.filter0 = in.filter0;
+    out.filter1 = in.filter1;
+    out.filter2 = in.filter2;
+    out.mask = in.mask;
+    out.mask_uv = in.mask_uv;
     return out;
+}
+fn filtered_rgb(in: VertexOutput, rgb: vec3<f32>) -> vec3<f32> {
+    let r = dot(in.filter0.xyz, rgb) + in.filter0.w;
+    let g = dot(in.filter1.xyz, rgb) + in.filter1.w;
+    let b = dot(in.filter2.xyz, rgb) + in.filter2.w;
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn mask_alpha(in: VertexOutput) -> f32 {
+    let kind = in.mask.x;
+    if (kind < 0.5) {
+        return 1.0;
+    }
+    var t = 0.0;
+    if (kind < 1.5) {
+        let ang = in.mask.y;
+        let dir = vec2<f32>(sin(ang), -cos(ang));
+        t = clamp(dot(in.mask_uv - vec2<f32>(0.5, 0.5), dir) + 0.5, 0.0, 1.0);
+    } else {
+        let d = (in.mask_uv - vec2<f32>(0.5, 0.5)) * 2.0;
+        t = clamp(length(d), 0.0, 1.0);
+    }
+    return clamp(mix(in.mask.z, in.mask.w, t), 0.0, 1.0);
 }
 fn sd_round_box(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
     var r = radii.x;
@@ -322,8 +366,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         final_a = fill.a * shape_a;
         final_rgb = fill.rgb;
     }
-    let a = final_a * clip_mask(in.clip_pos.xy);
-    return vec4<f32>(final_rgb * a, a);
+    let a = final_a * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let rgb = filtered_rgb(in, final_rgb);
+    return vec4<f32>(rgb * a, a);
 }
 "#;
 
@@ -334,16 +379,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let d = sd_round_box(in.local - half, half, in.radii);
     let blur = max(in.params.x, 0.5);
     let falloff = 1.0 - smoothstep(-blur, blur, d);
-    let a = in.color.a * falloff * clip_mask(in.clip_pos.xy);
-    return vec4<f32>(in.color.rgb * a, a);
+    let a = in.color.a * falloff * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let rgb = filtered_rgb(in, in.color.rgb);
+    return vec4<f32>(rgb * a, a);
 }
 "#;
 
 const WGSL_TRI_FS: &str = r#"
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let a = in.color.a * clip_mask(in.clip_pos.xy);
-    return vec4<f32>(in.color.rgb * a, a);
+    let a = in.color.a * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let rgb = filtered_rgb(in, in.color.rgb);
+    return vec4<f32>(rgb * a, a);
 }
 "#;
 
@@ -356,8 +403,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let d = sd_round_box(in.local - half, half, in.radii);
     let shape_a = clamp(0.5 - d, 0.0, 1.0);
     let t = textureSample(tex, samp, in.uv);
-    let a = t.a * in.color.a * shape_a * clip_mask(in.clip_pos.xy);
-    let rgb = t.rgb * in.color.rgb;
+    let a = t.a * in.color.a * shape_a * clip_mask(in.clip_pos.xy) * mask_alpha(in);
+    let rgb = filtered_rgb(in, t.rgb * in.color.rgb);
     return vec4<f32>(rgb * a, a);
 }
 "#;
@@ -430,12 +477,35 @@ struct Vertex {
     radii: [f32; 4],
     size: [f32; 2],
     params: [f32; 4],
+    filter0: [f32; 4],
+    filter1: [f32; 4],
+    filter2: [f32; 4],
+    mask: [f32; 4],
+    mask_uv: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VertexStyle {
+    filter0: [f32; 4],
+    filter1: [f32; 4],
+    filter2: [f32; 4],
+    mask: [f32; 4],
+}
+
+impl VertexStyle {
+    #[cfg(test)]
+    const IDENTITY: VertexStyle = VertexStyle {
+        filter0: [1.0, 0.0, 0.0, 0.0],
+        filter1: [0.0, 1.0, 0.0, 0.0],
+        filter2: [0.0, 0.0, 1.0, 0.0],
+        mask: [0.0, 0.0, 1.0, 1.0],
+    };
 }
 
 const VERTEX_SIZE: usize = std::mem::size_of::<Vertex>();
 
 fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 9] = [
+    const ATTRS: [wgpu::VertexAttribute; 14] = [
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 8, shader_location: 1 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 16, shader_location: 2 },
@@ -445,6 +515,11 @@ fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 72, shader_location: 6 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 88, shader_location: 7 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 96, shader_location: 8 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 112, shader_location: 9 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 128, shader_location: 10 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 144, shader_location: 11 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 160, shader_location: 12 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 176, shader_location: 13 },
     ];
     wgpu::VertexBufferLayout {
         array_stride: VERTEX_SIZE as u64,
@@ -571,6 +646,8 @@ impl FrameBuilder {
         radii: [f32; 4],
         size: [f32; 2],
         params: [f32; 4],
+        style: VertexStyle,
+        mask_uv: [[f32; 2]; 4],
     ) {
         if clip_empty {
             return;
@@ -594,6 +671,11 @@ impl FrameBuilder {
                 radii,
                 size,
                 params,
+                filter0: style.filter0,
+                filter1: style.filter1,
+                filter2: style.filter2,
+                mask: style.mask,
+                mask_uv: mask_uv[i],
             });
         }
         let start = self.indices.len() as u32;
@@ -627,6 +709,8 @@ impl FrameBuilder {
         texture: Option<ResourceId>,
         pts: [[f32; 2]; 3],
         color: [f32; 4],
+        style: VertexStyle,
+        mask_uv: [[f32; 2]; 3],
     ) {
         if clip_empty {
             return;
@@ -639,7 +723,7 @@ impl FrameBuilder {
         let Some(base) = self.reserve_geometry(3, 3, merge) else {
             return;
         };
-        for p in pts {
+        for (i, p) in pts.into_iter().enumerate() {
             self.verts.push(Vertex {
                 pos: p,
                 local: [0.0, 0.0],
@@ -650,6 +734,11 @@ impl FrameBuilder {
                 radii: ZERO4,
                 size: [0.0, 0.0],
                 params: ZERO4,
+                filter0: style.filter0,
+                filter1: style.filter1,
+                filter2: style.filter2,
+                mask: style.mask,
+                mask_uv: mask_uv[i],
             });
         }
         let start = self.indices.len() as u32;
@@ -814,6 +903,465 @@ pub fn parse_css_color(raw: &str) -> Option<[f32; 4]> {
 }
 
 // ---------------------------------------------------------------------------
+// CSS color filters, gradient masks and clip-path helpers
+// ---------------------------------------------------------------------------
+
+type ColorMatrix = [[f32; 4]; 3];
+
+const IDENTITY_COLOR_MATRIX: ColorMatrix = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+/// Parsed CSS `filter` declaration. `matrix` is a 3x4 color matrix applied
+/// to straight RGB in shader space (rows `[r,g,b,offset]`); `alpha` folds
+/// `opacity()` into the per-box primitive opacity on the CPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColorFilter {
+    matrix: ColorMatrix,
+    alpha: f32,
+}
+
+impl ColorFilter {
+    fn identity() -> Self {
+        ColorFilter { matrix: IDENTITY_COLOR_MATRIX, alpha: 1.0 }
+    }
+
+    fn parse(raw: &str) -> Self {
+        let mut filter = ColorFilter::identity();
+        let raw = raw.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+            return filter;
+        }
+        let mut rest = raw;
+        while let Some((name, args, end)) = find_css_function_at(rest) {
+            let lname = name.to_ascii_lowercase();
+            let arg = args.trim();
+            match lname.as_str() {
+                "grayscale" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 1.0);
+                    filter.matrix = color_matrix_compose(&grayscale_matrix(a), &filter.matrix);
+                }
+                "sepia" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 1.0);
+                    filter.matrix = color_matrix_compose(&sepia_matrix(a), &filter.matrix);
+                }
+                "saturate" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 100.0);
+                    filter.matrix = color_matrix_compose(&saturate_matrix(a), &filter.matrix);
+                }
+                "invert" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 1.0);
+                    filter.matrix = color_matrix_compose(&invert_matrix(a), &filter.matrix);
+                }
+                "brightness" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 100.0);
+                    filter.matrix = color_matrix_compose(&scale_matrix(a), &filter.matrix);
+                }
+                "contrast" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 100.0);
+                    filter.matrix = color_matrix_compose(&contrast_matrix(a), &filter.matrix);
+                }
+                "opacity" => {
+                    let a = parse_filter_amount(arg, 1.0).clamp(0.0, 1.0);
+                    filter.alpha *= a;
+                }
+                _ => {}
+            }
+            rest = &rest[end..];
+        }
+        filter
+    }
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn split_top_level_whitespace(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => {
+                depth += 1;
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
+            ')' => depth = (depth - 1).max(0),
+            c if c.is_whitespace() && depth == 0 => {
+                if let Some(st) = start.take() {
+                    out.push(&s[st..i]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(st) = start {
+        out.push(&s[st..]);
+    }
+    out
+}
+
+/// Find the first `name(args)` CSS function in `raw`, returning the name,
+/// argument slice and end offset (after the closing paren).
+fn find_css_function_at(raw: &str) -> Option<(&str, &str, usize)> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'-' {
+            let name_start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let name_end = i;
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                let args_start = j + 1;
+                let mut depth = 1i32;
+                let mut k = args_start;
+                while k < bytes.len() {
+                    match bytes[k] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some((&raw[name_start..name_end], &raw[args_start..k], k + 1));
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                return None;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_css_function(raw: &str) -> Option<(&str, &str)> {
+    find_css_function_at(raw).map(|(name, args, _)| (name, args))
+}
+
+fn parse_filter_amount(arg: &str, default: f32) -> f32 {
+    let s = arg.trim();
+    if s.is_empty() {
+        return default;
+    }
+    let parsed = if let Some(pct) = s.strip_suffix('%') {
+        pct.trim().parse::<f32>().ok().map(|v| v / 100.0)
+    } else {
+        s.parse::<f32>().ok()
+    };
+    match parsed {
+        Some(v) if v.is_finite() => v.max(0.0),
+        _ => default,
+    }
+}
+
+fn color_matrix_compose(after: &ColorMatrix, before: &ColorMatrix) -> ColorMatrix {
+    let mut out = [[0.0f32; 4]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r][c] = after[r][0] * before[0][c]
+                + after[r][1] * before[1][c]
+                + after[r][2] * before[2][c];
+        }
+        out[r][3] = after[r][0] * before[0][3]
+            + after[r][1] * before[1][3]
+            + after[r][2] * before[2][3]
+            + after[r][3];
+    }
+    out
+}
+
+fn grayscale_matrix(a: f32) -> ColorMatrix {
+    let inv = 1.0 - a;
+    [
+        [0.2126 * a + inv, 0.7152 * a, 0.0722 * a, 0.0],
+        [0.2126 * a, 0.7152 * a + inv, 0.0722 * a, 0.0],
+        [0.2126 * a, 0.7152 * a, 0.0722 * a + inv, 0.0],
+    ]
+}
+
+fn sepia_matrix(a: f32) -> ColorMatrix {
+    const SEPIA: ColorMatrix = [
+        [0.393, 0.769, 0.189, 0.0],
+        [0.349, 0.686, 0.168, 0.0],
+        [0.272, 0.534, 0.131, 0.0],
+    ];
+    let mut out = IDENTITY_COLOR_MATRIX;
+    for r in 0..3 {
+        for c in 0..3 {
+            let base = if r == c { 1.0 } else { 0.0 };
+            out[r][c] = base * (1.0 - a) + SEPIA[r][c] * a;
+        }
+    }
+    out
+}
+
+fn saturate_matrix(a: f32) -> ColorMatrix {
+    let inv = 1.0 - a;
+    [
+        [0.213 + 0.787 * a, 0.715 * inv, 0.072 * inv, 0.0],
+        [0.213 * inv, 0.715 + 0.285 * a, 0.072 * inv, 0.0],
+        [0.213 * inv, 0.715 * inv, 0.072 + 0.928 * a, 0.0],
+    ]
+}
+
+fn invert_matrix(a: f32) -> ColorMatrix {
+    let d = 1.0 - 2.0 * a;
+    [
+        [d, 0.0, 0.0, a],
+        [0.0, d, 0.0, a],
+        [0.0, 0.0, d, a],
+    ]
+}
+
+fn scale_matrix(a: f32) -> ColorMatrix {
+    [
+        [a, 0.0, 0.0, 0.0],
+        [0.0, a, 0.0, 0.0],
+        [0.0, 0.0, a, 0.0],
+    ]
+}
+
+fn contrast_matrix(a: f32) -> ColorMatrix {
+    let offset = 0.5 * (1.0 - a);
+    [
+        [a, 0.0, 0.0, offset],
+        [0.0, a, 0.0, offset],
+        [0.0, 0.0, a, offset],
+    ]
+}
+
+/// Gradient mask parameters packed for the vertex shader:
+/// `[kind (0 none, 1 linear, 2 radial), angle_radians, start_alpha, end_alpha]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MaskParams {
+    kind: f32,
+    angle_rad: f32,
+    alpha0: f32,
+    alpha1: f32,
+}
+
+impl MaskParams {
+    const NONE: MaskParams = MaskParams { kind: 0.0, angle_rad: 0.0, alpha0: 1.0, alpha1: 1.0 };
+
+    fn as_vec4(self) -> [f32; 4] {
+        [self.kind, self.angle_rad, self.alpha0, self.alpha1]
+    }
+
+    fn parse(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else { return MaskParams::NONE };
+        let raw = raw.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+            return MaskParams::NONE;
+        }
+        let Some((name, args)) = find_css_function(raw) else {
+            return MaskParams::NONE;
+        };
+        let lname = name.to_ascii_lowercase();
+        let linear = lname == "linear-gradient" || lname == "repeating-linear-gradient";
+        let radial = lname == "radial-gradient" || lname == "repeating-radial-gradient";
+        if !linear && !radial {
+            return MaskParams::NONE;
+        }
+        let mut angle_deg = 180.0f32;
+        let mut alphas: Vec<f32> = Vec::new();
+        for part in split_top_level_commas(args) {
+            let token = part.trim();
+            if token.is_empty() {
+                continue;
+            }
+            let lower = token.to_ascii_lowercase();
+            if linear {
+                if lower.starts_with("to ") {
+                    if let Some(deg) = parse_direction_degrees(&lower) {
+                        angle_deg = deg;
+                        continue;
+                    }
+                }
+                if let Some(deg) = parse_angle_degrees(&lower) {
+                    angle_deg = deg;
+                    continue;
+                }
+            }
+            let first = split_top_level_whitespace(token).into_iter().next().unwrap_or("");
+            if let Some(color) = parse_css_color(first) {
+                alphas.push(color[3].clamp(0.0, 1.0));
+            }
+        }
+        if alphas.is_empty() {
+            return MaskParams::NONE;
+        }
+        let alpha0 = alphas[0];
+        let alpha1 = *alphas.last().unwrap_or(&alpha0);
+        if radial {
+            MaskParams { kind: 2.0, angle_rad: 0.0, alpha0, alpha1 }
+        } else {
+            MaskParams {
+                kind: 1.0,
+                angle_rad: angle_deg.to_radians(),
+                alpha0,
+                alpha1,
+            }
+        }
+    }
+}
+
+fn parse_direction_degrees(lower: &str) -> Option<f32> {
+    let t = lower.trim().trim_start_matches("to").trim();
+    let tokens: Vec<&str> = t.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let has = |w: &str| tokens.iter().any(|tok| *tok == w);
+    let right = has("right");
+    let left = has("left");
+    let top = has("top");
+    let bottom = has("bottom");
+    match (right, left, top, bottom) {
+        (_, _, _, true) if !right && !left => Some(180.0),
+        (_, _, true, _) if !right && !left => Some(0.0),
+        (true, _, _, _) if !top && !bottom => Some(90.0),
+        (_, true, _, _) if !top && !bottom => Some(270.0),
+        (true, _, _, true) => Some(135.0),
+        (_, true, _, true) => Some(225.0),
+        (true, _, true, _) => Some(45.0),
+        (_, true, true, _) => Some(315.0),
+        _ => None,
+    }
+}
+
+fn parse_angle_degrees(lower: &str) -> Option<f32> {
+    let t = lower.trim();
+    if let Some(v) = t.strip_suffix("deg") {
+        return v.trim().parse::<f32>().ok();
+    }
+    if let Some(v) = t.strip_suffix("grad") {
+        return v.trim().parse::<f32>().ok().map(|x| x * 0.9);
+    }
+    if let Some(v) = t.strip_suffix("rad") {
+        return v.trim().parse::<f32>().ok().map(f32::to_degrees);
+    }
+    if let Some(v) = t.strip_suffix("turn") {
+        return v.trim().parse::<f32>().ok().map(|x| x * 360.0);
+    }
+    None
+}
+
+fn parse_clip_length(raw: &str, basis: f32) -> Option<f32> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.eq_ignore_ascii_case("0") {
+        return Some(0.0);
+    }
+    if let Some(v) = t.strip_suffix("px") {
+        return v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.max(0.0));
+    }
+    if let Some(v) = t.strip_suffix('%') {
+        return v
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| (v / 100.0 * basis).max(0.0));
+    }
+    t.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.max(0.0))
+}
+
+/// Parse `clip-path: inset(...)` and approximate `circle(...)` into a clip
+/// rectangle (layout coordinates) plus corner radii for the clip stack.
+fn parse_box_clip_path(raw: Option<&str>, b: &SceneBox) -> Option<([f32; 4], [f32; 4])> {
+    let raw = raw?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let (name, args) = find_css_function(raw)?;
+    let lname = name.to_ascii_lowercase();
+    match lname.as_str() {
+        "inset" => {
+            let lower = args.to_ascii_lowercase();
+            let (geometry, round) = match lower.find(" round ") {
+                Some(pos) => (&args[..pos], Some(args[pos + 7..].trim())),
+                None => (args, None),
+            };
+            let tokens = split_top_level_whitespace(geometry);
+            if tokens.is_empty() || tokens.len() > 4 {
+                return None;
+            }
+            let vh = |tok: &str| parse_clip_length(tok, b.h);
+            let vw = |tok: &str| parse_clip_length(tok, b.w);
+            let (top, right, bottom, left) = match tokens.as_slice() {
+                [a] => (vh(a)?, vw(a)?, vh(a)?, vw(a)?),
+                [a, bb] => (vh(a)?, vw(bb)?, vh(a)?, vw(bb)?),
+                [a, bb, c] => (vh(a)?, vw(bb)?, vh(c)?, vw(bb)?),
+                [a, bb, c, d] => (vh(a)?, vw(bb)?, vh(c)?, vw(d)?),
+                _ => return None,
+            };
+            let rect = [b.x + left, b.y + top, b.w - left - right, b.h - top - bottom];
+            let mut radii = [0.0f32; 4];
+            if let Some(round_args) = round {
+                if let Some(first) = split_top_level_whitespace(round_args).into_iter().next() {
+                    let basis = rect[2].min(rect[3]).max(0.0);
+                    if let Some(r) = parse_clip_length(first, basis) {
+                        radii = [r; 4];
+                    }
+                }
+            }
+            Some((rect, radii))
+        }
+        "circle" => {
+            let first = split_top_level_whitespace(args).into_iter().next().unwrap_or("");
+            let radius = if first.is_empty() || first.contains("at") {
+                b.w.min(b.h) * 0.5
+            } else {
+                parse_clip_length(first, b.w.min(b.h)).unwrap_or(b.w.min(b.h) * 0.5)
+            };
+            let radius = radius.clamp(0.0, b.w.min(b.h) * 0.5);
+            let cx = b.x + b.w * 0.5;
+            let cy = b.y + b.h * 0.5;
+            Some(([cx - radius, cy - radius, radius * 2.0, radius * 2.0], [radius; 4]))
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Display-list -> GPU geometry translation
 // ---------------------------------------------------------------------------
 
@@ -893,6 +1441,10 @@ struct BuildState {
     clip_empty: bool,
     target_w: f32,
     target_h: f32,
+    filter: ColorMatrix,
+    filter_alpha: f32,
+    mask: MaskParams,
+    box_rect: [f32; 4],
 }
 
 impl BuildState {
@@ -907,7 +1459,31 @@ impl BuildState {
             clip_empty: false,
             target_w: w,
             target_h: h,
+            filter: IDENTITY_COLOR_MATRIX,
+            filter_alpha: 1.0,
+            mask: MaskParams::NONE,
+            box_rect: [0.0, 0.0, 1.0, 1.0],
         }
+    }
+
+    fn vertex_style(&self) -> VertexStyle {
+        VertexStyle {
+            filter0: self.filter[0],
+            filter1: self.filter[1],
+            filter2: self.filter[2],
+            mask: self.mask.as_vec4(),
+        }
+    }
+
+    fn mask_uv(&self, x: f32, y: f32) -> [f32; 2] {
+        let [bx, by, bw, bh] = self.box_rect;
+        let w = if bw.is_finite() && bw.abs() > 1e-6 { bw } else { 1.0 };
+        let h = if bh.is_finite() && bh.abs() > 1e-6 { bh } else { 1.0 };
+        [(x - bx) / w, (y - by) / h]
+    }
+
+    fn mask_alpha_mul(&self) -> f32 {
+        self.filter_alpha
     }
 
     fn refresh_clip(&mut self, bld: &mut FrameBuilder) {
@@ -1044,8 +1620,10 @@ fn emit_rect_quad(
     let local = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
     let layout = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
     let mut pos = [[0.0f32; 2]; 4];
+    let mut mask_uv = [[0.0f32; 2]; 4];
     for i in 0..4 {
         pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
+        mask_uv[i] = st.mask_uv(layout[i][0], layout[i][1]);
     }
     bld.push_quad(
         PipelineKey { kind: PipelineKind::Rect, blend },
@@ -1062,6 +1640,8 @@ fn emit_rect_quad(
         rad,
         [w, h],
         [fill_kind, bw, 0.0, 0.0],
+        st.vertex_style(),
+        mask_uv,
     );
 }
 
@@ -1091,10 +1671,12 @@ fn emit_shadow_quad(
         [-margin, h + margin],
     ];
     let mut pos = [[0.0f32; 2]; 4];
+    let mut mask_uv = [[0.0f32; 2]; 4];
     for i in 0..4 {
         let lx = x + local[i][0] + offset[0];
         let ly = y + local[i][1] + offset[1];
         pos[i] = apply_mat(st.tf, lx, ly);
+        mask_uv[i] = st.mask_uv(lx, ly);
     }
     let alpha = SHADOW_ALPHA * opacity;
     if alpha <= 0.0 {
@@ -1116,6 +1698,8 @@ fn emit_shadow_quad(
         rad,
         [w, h],
         [blur, 0.0, 0.0, 0.0],
+        st.vertex_style(),
+        mask_uv,
     );
 }
 
@@ -1171,9 +1755,11 @@ fn emit_image_quad(
     ];
     let mut local = [[0.0f32; 2]; 4];
     let mut pos = [[0.0f32; 2]; 4];
+    let mut mask_uv = [[0.0f32; 2]; 4];
     for i in 0..4 {
         local[i] = [layout[i][0] - x, layout[i][1] - y];
         pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
+        mask_uv[i] = st.mask_uv(layout[i][0], layout[i][1]);
     }
     let mut c = tint;
     if !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite() || !c[3].is_finite() {
@@ -1200,6 +1786,8 @@ fn emit_image_quad(
         rad,
         [w, h],
         ZERO4,
+        st.vertex_style(),
+        mask_uv,
     );
 }
 
@@ -1325,8 +1913,10 @@ fn emit_text_glyphs(
                 [gx, gy + h],
             ];
             let mut pos = [[0.0f32; 2]; 4];
+            let mut mask_uv = [[0.0f32; 2]; 4];
             for i in 0..4 {
                 pos[i] = apply_mat(st.tf, layout[i][0], layout[i][1]);
+                mask_uv[i] = st.mask_uv(layout[i][0], layout[i][1]);
             }
             let local = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
             let u0 = rect.x as f32 * inv_dim;
@@ -1349,13 +1939,16 @@ fn emit_text_glyphs(
                 ZERO4,
                 [w, h],
                 ZERO4,
+                st.vertex_style(),
+                mask_uv,
             );
         }
     }
 }
 
 fn paint_box(bld: &mut FrameBuilder, st: &BuildState, b: &SceneBox, ctx: &BuildCtx<'_>) {
-    let opacity = if b.opacity.is_finite() { b.opacity.clamp(0.0, 1.0) } else { 1.0 };
+    let base_opacity = if b.opacity.is_finite() { b.opacity.clamp(0.0, 1.0) } else { 1.0 };
+    let opacity = base_opacity * st.mask_alpha_mul();
     if opacity <= 0.0 {
         return;
     }
@@ -1453,6 +2046,7 @@ fn emit_layout_tri(
         let q2 = apply_mat(st.tf, p2[0], p2[1]);
         [q0, q1, q2]
     };
+    let mask_uv = [st.mask_uv(p0[0], p0[1]), st.mask_uv(p1[0], p1[1]), st.mask_uv(p2[0], p2[1])];
     bld.push_triangle(
         PipelineKey { kind: PipelineKind::Tri, blend },
         st.clip_state_idx,
@@ -1461,6 +2055,8 @@ fn emit_layout_tri(
         None,
         pts,
         c,
+        st.vertex_style(),
+        mask_uv,
     );
 }
 
@@ -1648,7 +2244,19 @@ fn build_scene_frame(
                 st.pop_layer(&mut bld);
             }
             PaintCommand::DrawBox(b) => {
+                let filter = ColorFilter::parse(b.filter.as_deref().unwrap_or(""));
+                st.filter = filter.matrix;
+                st.filter_alpha = if filter.alpha.is_finite() { filter.alpha.clamp(0.0, 1.0) } else { 1.0 };
+                st.mask = MaskParams::parse(b.mask_image.as_deref());
+                st.box_rect = [b.x, b.y, b.w.max(1e-6), b.h.max(1e-6)];
+                let box_clip = parse_box_clip_path(b.clip_path.as_deref(), b);
+                if let Some((rect, corners)) = box_clip {
+                    st.push_clip(&mut bld, rect, corners);
+                }
                 paint_box(&mut bld, &st, b, ctx);
+                if box_clip.is_some() {
+                    st.pop_layer(&mut bld);
+                }
             }
         }
     }
@@ -2298,7 +2906,7 @@ fn encode_draw(
 }
 
 fn vertex_bytes(verts: &[Vertex]) -> &[u8] {
-    debug_assert_eq!(VERTEX_SIZE, 112);
+    debug_assert_eq!(VERTEX_SIZE, 184);
     debug_assert!(cfg!(target_endian = "little"));
     // Sound: Vertex is repr(C) with only f32 fields (no padding; size 112).
     unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), std::mem::size_of_val(verts)) }
@@ -2436,6 +3044,9 @@ impl WgpuRenderer {
             let BoxKind::Text {
                 text,
                 font_size,
+                bold,
+                italic,
+                font_family,
                 align,
                 nowrap,
                 letter_spacing,
@@ -2464,9 +3075,11 @@ impl WgpuRenderer {
                 "ltr" => TextDirection::Ltr,
                 _ => TextDirection::Auto,
             };
+            let font_query = FontQuery::from_bold_italic(font_family, *bold, *italic);
+            let font_index = state.engine.db.select_face(&font_query).unwrap_or(0);
             let style = TextStyle {
                 font_size: *font_size,
-                font_index: 0,
+                font_index,
                 direction,
                 align,
                 letter_spacing: if letter_spacing.is_finite() { *letter_spacing } else { 0.0 },
@@ -2791,6 +3404,8 @@ impl WgpuRenderer {
                 None,
                 [t.a, t.b, t.c],
                 c,
+                st.vertex_style(),
+                [[0.0, 0.0]; 3],
             );
         }
         let cpu_prepare_us = prep_start.elapsed().as_micros() as u64;
@@ -3729,6 +4344,8 @@ mod tests {
                 ZERO4,
                 [1.0, 1.0],
                 ZERO4,
+                VertexStyle::IDENTITY,
+                [[0.0, 0.0]; 4],
             );
         }
         assert!(b.verts.len() <= MAX_VERTICES);
@@ -3741,6 +4358,7 @@ mod tests {
             key, 0, true, None, None,
             [[0.0; 2]; 4], [[0.0; 2]; 4], [[0.0; 2]; 4],
             WHITE, ZERO4, ZERO4, ZERO4, [1.0, 1.0], ZERO4,
+            VertexStyle::IDENTITY, [[0.0, 0.0]; 4],
         );
         assert_eq!(b.verts.len(), before);
     }
@@ -3758,7 +4376,7 @@ mod tests {
         assert_eq!(BlendMode::parse("unknown"), BlendMode::Normal);
         assert_eq!(ImageFit::parse("contain"), ImageFit::Contain);
         assert_eq!(ImageFit::parse("bogus"), ImageFit::Fill);
-        assert_eq!(VERTEX_SIZE, 112);
+        assert_eq!(VERTEX_SIZE, 184);
     }
 
     #[test]
@@ -4049,6 +4667,247 @@ mod tests {
             meta: crate::scene::BoxMeta::default(),
             kind,
         }
+    }
+
+    fn available_font_bytes_for_test() -> Option<Vec<u8>> {
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+        .filter(|b| !b.is_empty())
+    }
+
+    #[test]
+    fn css_filter_mask_and_clip_path_parsers() {
+        let ident = ColorFilter::identity();
+        assert_eq!(ColorFilter::parse("none"), ident);
+        assert_eq!(ColorFilter::parse("bogus-function(3)"), ident);
+        let opacity = ColorFilter::parse("opacity(25%)");
+        assert!((opacity.alpha - 0.25).abs() < 1e-6);
+        assert_eq!(opacity.matrix, IDENTITY_COLOR_MATRIX);
+        let chain = ColorFilter::parse("grayscale(100%) invert(100%)");
+        // Red -> gray 0.2126 -> inverted 0.7874.
+        let r = chain.matrix[0][0] * 1.0 + chain.matrix[0][3];
+        assert!((r - (1.0 - 0.2126)).abs() < 1e-4, "chain red {r}");
+        let gray_mat = ColorFilter::parse("grayscale(100%)").matrix;
+        assert!((gray_mat[0][1] - 0.7152).abs() < 1e-4);
+        assert!((gray_mat[1][0] - 0.2126).abs() < 1e-4);
+
+        let linear = MaskParams::parse(Some("linear-gradient(to right, black, transparent)"));
+        assert_eq!(linear.kind, 1.0);
+        assert!((linear.angle_rad - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((linear.alpha0 - 1.0).abs() < 1e-5 && linear.alpha1.abs() < 1e-5);
+        let radial = MaskParams::parse(Some("radial-gradient(rgba(0,0,0,0.8), transparent)"));
+        assert_eq!(radial.kind, 2.0);
+        assert!((radial.alpha0 - 0.8).abs() < 1e-5);
+        assert_eq!(MaskParams::parse(Some("url(#mask)")).kind, 0.0);
+    }
+
+    #[test]
+    fn color_filters_gradient_masks_and_clip_paths_affect_pixels_if_adapter_available() {
+        let Some(mut r) = gpu_renderer(360, 300) else { return };
+        let make = |id: u32, x: f32, y: f32, w: f32, h: f32, bg: &str| {
+            simple_box(
+                id,
+                x,
+                y,
+                w,
+                h,
+                BoxKind::Block {
+                    bg: Some(bg.into()),
+                    gradient: None,
+                    radius: 0.0,
+                    border: None,
+                    shadow: false,
+                },
+            )
+        };
+        let mut scene = crate::scene::Scene::empty(360.0);
+        scene.height = 300.0;
+        scene.background = "#ffffff".into();
+
+        let mut b1 = make(1, 20.0, 20.0, 60.0, 60.0, "#ff0000");
+        b1.filter = Some("grayscale(100%)".into());
+        scene.boxes.push(b1);
+        let mut b2 = make(2, 100.0, 20.0, 60.0, 60.0, "#ff0000");
+        b2.filter = Some("invert(100%)".into());
+        scene.boxes.push(b2);
+        let mut b3 = make(3, 180.0, 20.0, 60.0, 60.0, "#808080");
+        b3.filter = Some("brightness(0.5)".into());
+        scene.boxes.push(b3);
+        let mut b4 = make(4, 260.0, 20.0, 60.0, 60.0, "#606060");
+        b4.filter = Some("contrast(2)".into());
+        scene.boxes.push(b4);
+        let mut b5 = make(5, 20.0, 100.0, 60.0, 60.0, "#ff0000");
+        b5.filter = Some("sepia(100%)".into());
+        scene.boxes.push(b5);
+        let mut b6 = make(6, 100.0, 100.0, 60.0, 60.0, "#ff0000");
+        b6.filter = Some("saturate(0)".into());
+        scene.boxes.push(b6);
+        let mut b7 = make(7, 180.0, 100.0, 60.0, 60.0, "#ff0000");
+        b7.filter = Some("grayscale(100%) invert(100%)".into());
+        scene.boxes.push(b7);
+        let mut b8 = make(8, 260.0, 100.0, 60.0, 60.0, "#ff0000");
+        b8.filter = Some("opacity(0.5)".into());
+        scene.boxes.push(b8);
+        let mut b9 = make(9, 20.0, 180.0, 100.0, 60.0, "#0000ff");
+        b9.mask_image = Some("linear-gradient(to right, black, transparent)".into());
+        scene.boxes.push(b9);
+        let mut b10 = make(10, 140.0, 180.0, 100.0, 60.0, "#00ff00");
+        b10.mask_image = Some("radial-gradient(black, transparent)".into());
+        scene.boxes.push(b10);
+        let mut b11 = make(11, 20.0, 240.0, 70.0, 50.0, "#ffff00");
+        b11.clip_path = Some("inset(10px 20px)".into());
+        scene.boxes.push(b11);
+        let mut b12 = make(12, 120.0, 240.0, 50.0, 50.0, "#ff00ff");
+        b12.clip_path = Some("circle(50%)".into());
+        scene.boxes.push(b12);
+
+        let dl = DisplayList::from_scene(&scene);
+        dl.validate().unwrap();
+        r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        let rgba = r.last_rgba().unwrap();
+        let px = |x: usize, y: usize| rgba_px(rgba, 360, x, y);
+        let near = |got: [u8; 4], want: [u8; 4], tol: i32| -> bool {
+            got[3] == want[3]
+                && (got[0] as i32 - want[0] as i32).abs() <= tol
+                && (got[1] as i32 - want[1] as i32).abs() <= tol
+                && (got[2] as i32 - want[2] as i32).abs() <= tol
+        };
+
+        let gray = px(50, 50);
+        assert!(near(gray, [54, 54, 54, 255], 3), "grayscale {gray:?}");
+        assert_eq!(px(130, 50), [0, 255, 255, 255], "invert");
+        let bright = px(210, 50);
+        assert!(near(bright, [64, 64, 64, 255], 3), "brightness {bright:?}");
+        let contrast = px(290, 50);
+        assert!(near(contrast, [64, 64, 64, 255], 3), "contrast {contrast:?}");
+        let sepia = px(50, 130);
+        assert!(
+            sepia[0] > sepia[1] && sepia[1] > sepia[2] && (sepia[0] as i32 - 100).abs() <= 4,
+            "sepia {sepia:?}"
+        );
+        let sat0 = px(130, 130);
+        assert!(near(sat0, [54, 54, 54, 255], 4), "saturate {sat0:?}");
+        let chain = px(210, 130);
+        assert!(near(chain, [201, 201, 201, 255], 3), "filter chain {chain:?}");
+        let faded = px(290, 130);
+        assert!(
+            faded[0] == 255 && (faded[1] as i32 - 127).abs() <= 3 && (faded[2] as i32 - 127).abs() <= 3,
+            "opacity filter {faded:?}"
+        );
+
+        // Linear gradient mask: opaque at left, transparent at right.
+        let left = px(22, 210);
+        assert!(
+            left[0] <= 12 && left[1] <= 12 && left[2] == 255,
+            "mask left {left:?}"
+        );
+        let mid = px(70, 210);
+        assert!(near(mid, [127, 127, 255, 255], 5), "mask mid {mid:?}");
+        let right = px(116, 210);
+        assert!(right[0] > 230 && right[1] > 230 && right[2] > 240, "mask right {right:?}");
+        // Radial mask: opaque center, transparent corner.
+        let center = px(190, 210);
+        assert!(
+            center[0] <= 10 && center[1] == 255 && center[2] <= 10,
+            "radial mask center {center:?}"
+        );
+        let corner = px(146, 186);
+        assert!(corner[0] > 230 && corner[1] > 230 && corner[2] > 230, "radial mask corner {corner:?}");
+
+        // clip-path inset clips all four box margins.
+        assert_eq!(px(55, 265), [255, 255, 0, 255], "inset inside");
+        assert_eq!(px(25, 265), [255, 255, 255, 255], "inset left outside");
+        assert_eq!(px(85, 265), [255, 255, 255, 255], "inset right outside");
+        assert_eq!(px(55, 245), [255, 255, 255, 255], "inset top outside");
+        // clip-path circle(50%) keeps center and cuts the corner.
+        assert_eq!(px(145, 265), [255, 0, 255, 255], "circle inside");
+        assert_eq!(px(122, 242), [255, 255, 255, 255], "circle corner outside");
+        r.shutdown();
+    }
+
+    #[test]
+    fn scene_text_style_selects_matching_font_face_if_adapter_available() {
+        use crate::text_engine::FontStyle;
+        let Some(mut r) = gpu_renderer(360, 240) else { return };
+        let Some(bytes) = available_font_bytes_for_test() else {
+            eprintln!("SKIP wgpu font selection test: no system font available");
+            return;
+        };
+        let mut db = FontDatabase::new();
+        let reg = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 400, FontStyle::Normal)
+            .unwrap();
+        let bold = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 700, FontStyle::Normal)
+            .unwrap();
+        let italic = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 400, FontStyle::Italic)
+            .unwrap();
+        let beta = db
+            .add_font_bytes_with_style(bytes, "Beta", 0, 400, FontStyle::Normal)
+            .unwrap();
+        r.set_font_database(db).unwrap();
+
+        let mk_text = |id: u32, y: f32, family: &str, bold: bool, italic: bool| {
+            simple_box(
+                id,
+                10.0,
+                y,
+                330.0,
+                30.0,
+                BoxKind::Text {
+                    text: "Hamburgefonstiv".into(),
+                    font_size: 18.0,
+                    bold,
+                    color: "#000000".into(),
+                    bg: None,
+                    align: "left".into(),
+                    href: None,
+                    nowrap: true,
+                    italic,
+                    underline: false,
+                    strike: false,
+                    white_space: "normal".into(),
+                    line_clamp: None,
+                    ellipsis: false,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
+                    font_family: family.into(),
+                    radius: 0.0,
+                },
+            )
+        };
+        let mut scene = crate::scene::Scene::empty(360.0);
+        scene.height = 240.0;
+        scene.background = "#ffffff".into();
+        scene.boxes.push(mk_text(1, 10.0, "Alpha", false, false));
+        scene.boxes.push(mk_text(2, 50.0, "Alpha", true, false));
+        scene.boxes.push(mk_text(3, 90.0, "Alpha", false, true));
+        scene.boxes.push(mk_text(4, 130.0, "Beta", true, false)); // Beta has only regular
+        scene.boxes.push(mk_text(5, 170.0, "Missing", true, false)); // fallback bold face
+        let dl = DisplayList::from_scene(&scene);
+        let prepared = r.prepare_text_layout(&dl).unwrap();
+        let first_font = |id: u32| -> Option<usize> {
+            prepared
+                .get(&id)
+                .and_then(|pt| pt.lines.iter().flat_map(|l| l.glyphs.iter()).next())
+                .map(|pg| pg.glyph.font_index)
+        };
+        assert_eq!(first_font(1), Some(reg));
+        assert_eq!(first_font(2), Some(bold));
+        assert_eq!(first_font(3), Some(italic));
+        assert_eq!(first_font(4), Some(beta));
+        assert_eq!(first_font(5), Some(bold));
+
+        let stats = r.render(&dl, FrameInfo { frame_index: 1, time_ms: 0.0 }).unwrap();
+        assert!(stats.textures_used >= 1);
+        assert!(r.glyph_atlas_entries() > 0);
+        r.shutdown();
     }
 
     #[test]

@@ -29,6 +29,7 @@ import 'http3/http3_route_manager.dart'
         Http3RouteDecision,
         Http3RouteManager,
         defaultHttp3RouteClientFactory;
+import 'content_encoding.dart';
 import 'integrity.dart';
 import 'net_config.dart';
 import 'protocol_capabilities.dart';
@@ -1304,8 +1305,45 @@ class _PageCsp {
         parserInserted: parserInserted,
       );
     }
-    return policy?.allows(url, kind, documentUri: documentUri) ?? true;
+    if (lower == 'worker' ||
+        lower == 'sharedworker' ||
+        lower == 'serviceworker' ||
+        lower == 'worker-src') {
+      final combined = policy;
+      if (combined != null &&
+          !combined.hasDirective('worker-src') &&
+          !combined.hasDirective('child-src')) {
+        return _allowsScript(
+          url,
+          'script',
+          documentUri: documentUri,
+          nonce: nonce,
+          integrity: integrity,
+          contentBytes: contentBytes,
+          initiatorTrusted: initiatorTrusted,
+          parserInserted: parserInserted,
+        );
+      }
+    }
+    return policy?.allows(
+          url,
+          kind,
+          documentUri: documentUri,
+          nonce: nonce,
+          integrity: integrity,
+          contentBytes: contentBytes,
+        ) ??
+        true;
   }
+
+  bool allowsBaseUri(String url, {Uri? documentUri}) =>
+      policy?.allowsBaseUri(url, documentUri: documentUri) ?? true;
+
+  bool allowsFormAction(String url, {Uri? documentUri}) =>
+      policy?.allowsFormAction(url, documentUri: documentUri) ?? true;
+
+  bool allowsFrameAncestors(String ancestorUrl, {String? pageUrl}) =>
+      policy?.allowsFrameAncestors(ancestorUrl, pageUrl: pageUrl) ?? true;
 }
 
 class _ClassicScriptFetch {
@@ -1619,7 +1657,9 @@ class PageLoader {
   static _ParsedImportMap _activeImportMap = const _ParsedImportMap();
   static String? _activePageUrl;
   static String? _activePagePartitionKey;
-  static final HstsStore _hstsStore = HstsStore();
+  static PersistentHstsStore _hstsStore = PersistentHstsStore(
+    directoryProvider: () => _httpCacheDirPath(),
+  );
   static final TlsStateStore _tlsStateStore =
       TlsStateStore(directoryProvider: () => _httpCacheDirPath());
   static final AltSvcCache _altSvcCache =
@@ -2259,6 +2299,7 @@ class PageLoader {
       ..connectionTimeout = const Duration(seconds: 15)
       ..idleTimeout = const Duration(seconds: 15)
       ..userAgent = userAgent
+      ..autoUncompress = false
       ..findProxy = proxyConfig.findProxy
       ..badCertificateCallback = _badCertificateCallback;
     if (proxyConfig.hasProxy) {
@@ -2485,7 +2526,7 @@ class PageLoader {
   }
 
   /// Clears the active document security context, Safe Browsing overrides and
-  /// the in-memory HSTS store.
+  /// the HSTS store (including its persisted JSON file).
   static void clearSecurityState() {
     _activeCsp = null;
     _activeImportMap = const _ParsedImportMap();
@@ -2545,6 +2586,29 @@ class PageLoader {
         origin,
         selfOrigin: _activePageUrl,
       );
+
+  /// Active parsed CSP policy, if the current document has one.
+  static CspPolicy? get activeCspPolicy => _activeCsp?.policy;
+
+  /// Whether the active CSP `form-action` allows submitting to [url].
+  static bool activeFormActionAllows(String url) {
+    final csp = _activeCsp;
+    if (csp == null) return true;
+    return csp.allowsFormAction(
+      url,
+      documentUri: _activePageUrl == null ? null : Uri.tryParse(_activePageUrl!),
+    );
+  }
+
+  /// Whether the active CSP `base-uri` allows [url].
+  static bool activeBaseUriAllows(String url) {
+    final csp = _activeCsp;
+    if (csp == null) return true;
+    return csp.allowsBaseUri(
+      url,
+      documentUri: _activePageUrl == null ? null : Uri.tryParse(_activePageUrl!),
+    );
+  }
 
   static Map<String, String> _withReferrerPolicy(
     Map<String, String> headers,
@@ -2735,6 +2799,17 @@ class PageLoader {
 
   static bool _isRetryableStatus(int status) =>
       status == 502 || status == 503 || status == 504;
+
+  /// Persistent HSTS store used by this loader.
+  static PersistentHstsStore get hstsStore => _hstsStore;
+
+  /// Replaces the HSTS store (injectable directory/file for tests and tools).
+  static void setHstsStore(PersistentHstsStore store) {
+    _hstsStore = store;
+  }
+
+  /// Reloads the HSTS store from its configured JSON file.
+  static void reloadHstsStore() => _hstsStore.reload();
 
   /// Records an HSTS policy for [host] (used by HTTPS responses and tests).
   static void recordHstsHeader(String host, String? header) {
@@ -3534,7 +3609,7 @@ class PageLoader {
     if (_isSubresourceBlocked(
       _activeCsp,
       resourceUrl,
-      'script',
+      'worker',
       docUri,
       effectivePageUrl,
       nonce: nonce,
@@ -3721,19 +3796,6 @@ class PageLoader {
       setActivePageContext(finalUri.toString());
       _activateDocumentSecurityHeaders(resp.headers);
       final referrerPolicy = _activeReferrerPolicy;
-      // Resolve <base href="..."> for all relative resources and links.
-      var baseUri = finalUri;
-      final baseHref = _findBaseHref(html);
-      if (baseHref.isNotEmpty) {
-        try {
-          baseUri = finalUri.resolve(baseHref);
-        } catch (_) {}
-      }
-      html = _normalizeLazyImages(html);
-      // Stylesheet links and prefetchable resources are scanned from the
-      // document markup before scripts are inlined/replaced.
-      final documentHtml = html;
-
       final csp = _PageCsp.parse(
         header: resp.header('content-security-policy'),
         html: html,
@@ -3741,6 +3803,25 @@ class PageLoader {
       );
       // Expose the document CSP to fetchResource()/prefetch calls immediately.
       _activeCsp = csp;
+      // Resolve <base href="..."> for all relative resources and links,
+      // unless the document CSP `base-uri` blocks the resolved URL.
+      var baseUri = finalUri;
+      final baseHref = _findBaseHref(html);
+      if (baseHref.isNotEmpty) {
+        try {
+          final candidate = finalUri.resolve(baseHref);
+          if (csp == null ||
+              csp.allowsBaseUri(candidate.toString(), documentUri: finalUri)) {
+            baseUri = candidate;
+          } else {
+            _dbg('CSP base-uri blocked $baseHref');
+          }
+        } catch (_) {}
+      }
+      html = _normalizeLazyImages(html);
+      // Stylesheet links and prefetchable resources are scanned from the
+      // document markup before scripts are inlined/replaced.
+      final documentHtml = html;
 
       final refererHeaders = <String, String>{
         ...headers,
@@ -4683,29 +4764,88 @@ class PageLoader {
         if (value.isNotEmpty) rawCandidates.addAll(_parseSrcsetCandidates(value));
       }
     }
+    final mediaTagRe = RegExp(r'<(video|audio)\b([^>]*)>', caseSensitive: false);
+    for (final m in mediaTagRe.allMatches(html)) {
+      final attrs = _parseAttrs(m.group(2)!);
+      final src = (attrs['src'] ?? '').trim();
+      if (src.isNotEmpty) rawCandidates.add((url: src, kind: 'media'));
+      final poster = (attrs['poster'] ?? '').trim();
+      if (poster.isNotEmpty) rawCandidates.add((url: poster, kind: 'image'));
+    }
+    final iframeRe = RegExp(r'<iframe\b([^>]*)>', caseSensitive: false);
+    for (final m in iframeRe.allMatches(html)) {
+      final attrs = _parseAttrs(m.group(1)!);
+      final src = (attrs['src'] ?? '').trim();
+      if (src.isNotEmpty) rawCandidates.add((url: src, kind: 'frame'));
+    }
+    final objectRe = RegExp(r'<object\b([^>]*)>', caseSensitive: false);
+    for (final m in objectRe.allMatches(html)) {
+      final attrs = _parseAttrs(m.group(1)!);
+      final data = (attrs['data'] ?? '').trim();
+      if (data.isNotEmpty) rawCandidates.add((url: data, kind: 'object'));
+    }
+    final embedRe = RegExp(r'<embed\b([^>]*)>', caseSensitive: false);
+    for (final m in embedRe.allMatches(html)) {
+      final attrs = _parseAttrs(m.group(1)!);
+      final src = (attrs['src'] ?? '').trim();
+      if (src.isNotEmpty) rawCandidates.add((url: src, kind: 'object'));
+    }
     final sourceRe = RegExp(r'<source\b([^>]*)>', caseSensitive: false);
     for (final m in sourceRe.allMatches(html)) {
       final attrs = _parseAttrs(m.group(1)!);
       final type = (attrs['type'] ?? '').trim().toLowerCase();
-      if (type.isNotEmpty && !type.startsWith('image/')) continue;
+      final isMediaType =
+          type.startsWith('audio/') || type.startsWith('video/');
+      if (type.isNotEmpty && !type.startsWith('image/') && !isMediaType) {
+        continue;
+      }
       final srcset = (attrs['srcset'] ?? '').trim();
       if (srcset.isNotEmpty) {
         rawCandidates.addAll(_parseSrcsetCandidates(srcset));
       }
       final src = (attrs['src'] ?? '').trim();
-      if (src.isNotEmpty) rawCandidates.add((url: src, kind: 'image'));
+      if (src.isNotEmpty) {
+        rawCandidates.add((url: src, kind: isMediaType ? 'media' : 'image'));
+      }
     }
     final preloadRe = RegExp(r'<link\b([^>]*)>', caseSensitive: false);
     for (final m in preloadRe.allMatches(html)) {
       final attrs = _parseAttrs(m.group(1)!);
       final rel = (attrs['rel'] ?? '').toLowerCase();
-      final asAttr = (attrs['as'] ?? '').trim().toLowerCase();
-      if (!rel.split(RegExp(r'\s+')).contains('preload')) continue;
-      if (asAttr != 'image' && asAttr != 'font') continue;
+      final relTokens = rel.split(RegExp(r'\s+'));
       final href = (attrs['href'] ?? '').trim();
-      if (href.isNotEmpty) {
-        rawCandidates.add((url: href, kind: asAttr));
+      if (href.isEmpty) continue;
+      if (relTokens.contains('manifest')) {
+        rawCandidates.add((url: href, kind: 'manifest'));
+        continue;
       }
+      final asAttr = (attrs['as'] ?? '').trim().toLowerCase();
+      if (!relTokens.contains('preload')) continue;
+      String? kind;
+      switch (asAttr) {
+        case 'image':
+          kind = 'image';
+          break;
+        case 'font':
+          kind = 'font';
+          break;
+        case 'audio':
+        case 'video':
+        case 'media':
+          kind = 'media';
+          break;
+        case 'frame':
+          kind = 'frame';
+          break;
+        case 'manifest':
+          kind = 'manifest';
+          break;
+        case 'object':
+          kind = 'object';
+          break;
+      }
+      if (kind == null) continue;
+      rawCandidates.add((url: href, kind: kind));
     }
     final styleRe =
         RegExp(r'<style\b[^>]*>(.*?)</style>', caseSensitive: false, dotAll: true);
@@ -5428,30 +5568,14 @@ class PageLoader {
     String? contentEncoding,
     Uri uri,
   ) {
-    if (contentEncoding == null || contentEncoding.trim().isEmpty) return bytes;
-    final encodings = contentEncoding
-        .split(',')
-        .map((part) => part.trim().toLowerCase())
-        .where((part) => part.isNotEmpty && part != 'identity')
-        .toList(growable: false);
-    if (encodings.isEmpty) return bytes;
-    var decoded = bytes;
-    for (final encoding in encodings.reversed) {
-      if (encoding != 'gzip' && encoding != 'x-gzip') {
-        // Unsupported encodings (for example br) are not requested by the
-        // transport; leave the payload untouched to preserve legacy semantics.
-        return bytes;
-      }
-      try {
-        decoded = Uint8List.fromList(gzip.decode(decoded));
-      } catch (error) {
-        throw _NonRetryableHttpException(
-          'Invalid gzip response body for $uri: $error',
-          uri: uri,
-        );
-      }
+    try {
+      return decodeContentEncodingBytes(bytes, contentEncoding);
+    } on ContentDecodingException catch (error) {
+      throw _NonRetryableHttpException(
+        'Invalid ${error.encoding} response body for $uri: ${error.cause}',
+        uri: uri,
+      );
     }
-    return decoded;
   }
 
   static Future<T> _withNetworkSlot<T>(
@@ -5987,6 +6111,16 @@ class PageLoader {
         if (!headers.keys.any((k) => k.toLowerCase() == 'accept-language')) {
           req.headers.set(HttpHeaders.acceptLanguageHeader, 'en-US,en;q=0.9');
         }
+        if (!headers.keys.any((k) => k.toLowerCase() == 'accept-encoding')) {
+          // Dart HttpClient may have injected a default `gzip` header;
+          // overwrite it before the body is written (headers become immutable
+          // after `req.add`) so HTTP/1.1 advertises deflate as well and we
+          // always decode bodies ourselves (autoUncompress is off).
+          req.headers.set(
+            HttpHeaders.acceptEncodingHeader,
+            kDefaultAcceptEncoding,
+          );
+        }
         final hasBody = currentBody != null ||
             currentBodyBytes != null ||
             currentMethod == 'POST';
@@ -6067,6 +6201,15 @@ class PageLoader {
             }
           }
         });
+        if (currentMethod != 'HEAD' &&
+            status != HttpStatus.noContent &&
+            status != HttpStatus.notModified) {
+          bytes = _maybeDecompressBody(
+            bytes,
+            respHeaders['content-encoding'],
+            currentUri,
+          );
+        }
         } catch (_) {
           _metricsFailures++;
           rethrow;

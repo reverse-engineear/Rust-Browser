@@ -59,9 +59,13 @@ multi-process renderer.
 3. Windows/Android/macOS/iOS OS sandbox native implementations are not complete
    or runtime-verified. Windows AppContainer/restricted token/job object,
    Android isolated process/permission boundaries need real code + tests.
-4. CSP implementation lacks many directives/reporting/frame-ancestors worker
-   enforcement; HSTS is in-memory; HSTS preload/HPKP obsolete; no DoH/DoT;
-   custom TLS lacks full X.509 edge cases/OCSP/CRL/CT.
+4. CSP parses/enforces expanded directives (frame/child/worker/manifest/font/
+   media/object-src, base-uri, form-action, frame-ancestors) and exposes
+   report-uri/report-to, but report transmission and full worker/eval coverage
+   remain incomplete; HSTS is persisted atomically with expiry/subdomains;
+   HSTS preload/HPKP obsolete; no DoH/DoT; CT SCT-list structure parser exists
+   but signature/inclusion verification is absent; custom TLS lacks full X.509
+   edge cases/OCSP/CRL/CT.
 5. No JIT hardening (Boa interpreter today; if JIT added must use W^X, separate
    process sandbox, no RWX); no native code fuzz/ASAN/TSAN/coverage; fuzz corpus
    limited; no third-party audit/pen test.

@@ -133,10 +133,72 @@ pub struct FontMetrics {
     pub glyph_count: u16,
 }
 
+/// CSS font-style classification stored alongside each face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    Oblique,
+}
+
+impl FontStyle {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "italic" => FontStyle::Italic,
+            "oblique" => FontStyle::Oblique,
+            _ => FontStyle::Normal,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FontStyle::Normal => "normal",
+            FontStyle::Italic => "italic",
+            FontStyle::Oblique => "oblique",
+        }
+    }
+}
+
+/// Weight/style/family query used to select a face from a [`FontDatabase`].
+///
+/// `family` may be a comma-separated CSS family list. Selection rules:
+/// 1. Families are tried left to right (ASCII case-insensitive, quotes and
+///    surrounding whitespace ignored); the first family present in the
+///    database wins.
+/// 2. Within that family (or across all faces when no requested family is
+///    installed / the list is empty), faces are scored by style match then
+///    nearest numeric weight; lower face index breaks ties.
+/// 3. When a requested family is absent, the closest style/weight face from
+///    any configured family is used as fallback rather than failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontQuery<'a> {
+    pub family: &'a str,
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl<'a> FontQuery<'a> {
+    pub fn new(family: &'a str, weight: u16, italic: bool) -> Self {
+        FontQuery { family, weight, italic }
+    }
+
+    pub fn from_bold_italic(family: &'a str, bold: bool, italic: bool) -> Self {
+        FontQuery {
+            family,
+            weight: if bold { 700 } else { 400 },
+            italic,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FontFace {
     pub family: String,
     pub index: u32,
+    /// OpenType/CSS numeric font weight (400 normal, 700 bold). Default 400.
+    pub weight: u16,
+    /// Normal/italic/oblique style. Default Normal.
+    pub style: FontStyle,
     bytes: Vec<u8>,
     font: Font,
     units_per_em: f32,
@@ -144,6 +206,16 @@ pub struct FontFace {
 
 impl FontFace {
     pub fn from_bytes(bytes: Vec<u8>, family: impl Into<String>, index: u32) -> Result<Self, TextError> {
+        Self::from_bytes_with_style(bytes, family, index, 400, FontStyle::Normal)
+    }
+
+    pub fn from_bytes_with_style(
+        bytes: Vec<u8>,
+        family: impl Into<String>,
+        index: u32,
+        weight: u16,
+        style: FontStyle,
+    ) -> Result<Self, TextError> {
         if bytes.is_empty() {
             return Err(TextError::InvalidFont("empty bytes".into()));
         }
@@ -165,9 +237,12 @@ impl FontFace {
         if rustybuzz::Face::from_slice(&bytes, index).is_none() {
             return Err(TextError::InvalidFont("rustybuzz face parse failed".into()));
         }
+        let weight = weight.clamp(1, 1000);
         Ok(FontFace {
             family: family.into(),
             index,
+            weight,
+            style,
             bytes,
             font,
             units_per_em,
@@ -182,6 +257,25 @@ impl FontFace {
         let bytes = std::fs::read(path.as_ref())
             .map_err(|e| TextError::InvalidFont(format!("read font: {e}")))?;
         Self::from_bytes(bytes, family, index)
+    }
+
+    pub fn from_file_with_style(
+        path: impl AsRef<Path>,
+        family: impl Into<String>,
+        index: u32,
+        weight: u16,
+        style: FontStyle,
+    ) -> Result<Self, TextError> {
+        let bytes = std::fs::read(path.as_ref())
+            .map_err(|e| TextError::InvalidFont(format!("read font: {e}")))?;
+        Self::from_bytes_with_style(bytes, family, index, weight, style)
+    }
+
+    /// Builder-style metadata override for faces parsed from files/bytes.
+    pub fn with_style(mut self, weight: u16, style: FontStyle) -> Self {
+        self.weight = weight.clamp(1, 1000);
+        self.style = style;
+        self
     }
 
     pub fn metrics(&self, font_size: f32) -> FontMetrics {
@@ -249,7 +343,18 @@ impl FontDatabase {
         family: impl Into<String>,
         index: u32,
     ) -> Result<usize, TextError> {
-        let face = FontFace::from_bytes(bytes, family, index)?;
+        self.add_font_bytes_with_style(bytes, family, index, 400, FontStyle::Normal)
+    }
+
+    pub fn add_font_bytes_with_style(
+        &mut self,
+        bytes: Vec<u8>,
+        family: impl Into<String>,
+        index: u32,
+        weight: u16,
+        style: FontStyle,
+    ) -> Result<usize, TextError> {
+        let face = FontFace::from_bytes_with_style(bytes, family, index, weight, style)?;
         self.faces.push(face);
         Ok(self.faces.len() - 1)
     }
@@ -260,9 +365,71 @@ impl FontDatabase {
         family: impl Into<String>,
         index: u32,
     ) -> Result<usize, TextError> {
-        let face = FontFace::from_file(path, family, index)?;
+        self.add_font_file_with_style(path, family, index, 400, FontStyle::Normal)
+    }
+
+    pub fn add_font_file_with_style(
+        &mut self,
+        path: impl AsRef<Path>,
+        family: impl Into<String>,
+        index: u32,
+        weight: u16,
+        style: FontStyle,
+    ) -> Result<usize, TextError> {
+        let face = FontFace::from_file_with_style(path, family, index, weight, style)?;
         self.faces.push(face);
         Ok(self.faces.len() - 1)
+    }
+
+    pub fn add_font_face(&mut self, face: FontFace) -> usize {
+        self.faces.push(face);
+        self.faces.len() - 1
+    }
+
+    /// Select the best matching face for a family/weight/style query.
+    /// Returns `None` only when the database has no faces. See [`FontQuery`]
+    /// for the matching/fallback rules.
+    pub fn select_face(&self, query: &FontQuery<'_>) -> Option<usize> {
+        if self.faces.is_empty() {
+            return None;
+        }
+        let families: Vec<String> = query
+            .family
+            .split(',')
+            .map(normalize_family_name)
+            .filter(|f| !f.is_empty())
+            .collect();
+        let mut best: Option<((usize, u32, u32, usize), usize)> = None;
+        for (idx, face) in self.faces.iter().enumerate() {
+            let face_family = normalize_family_name(&face.family);
+            let family_rank = if families.is_empty() {
+                0
+            } else {
+                families
+                    .iter()
+                    .position(|fam| *fam == face_family)
+                    .unwrap_or(families.len())
+            };
+            let style_penalty = match (query.italic, face.style) {
+                (true, FontStyle::Italic) => 0,
+                (true, FontStyle::Oblique) => 1,
+                (true, FontStyle::Normal) => 2,
+                (false, FontStyle::Normal) => 0,
+                (false, FontStyle::Italic) | (false, FontStyle::Oblique) => 1,
+            };
+            let requested_weight = query.weight.clamp(1, 1000) as i32;
+            let weight_diff = (face.weight as i32 - requested_weight).unsigned_abs();
+            let score = (family_rank, style_penalty, weight_diff, idx);
+            if best.as_ref().map_or(true, |(best_score, _)| score < *best_score) {
+                best = Some((score, idx));
+            }
+        }
+        best.map(|(_, idx)| idx)
+    }
+
+    /// Convenience wrapper around [`Self::select_face`] for scene text styles.
+    pub fn select_face_for_text(&self, family: &str, bold: bool, italic: bool) -> Option<usize> {
+        self.select_face(&FontQuery::from_bold_italic(family, bold, italic))
     }
 
     pub fn len(&self) -> usize {
@@ -289,22 +456,49 @@ impl FontDatabase {
     /// should supply explicit font bytes/assets; returns empty DB if none found.
     pub fn load_available_system_fonts() -> FontDatabase {
         let mut db = FontDatabase::new();
-        let candidates = [
-            ("DejaVu Sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            ("DejaVu Sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-            ("FreeSans", "/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
-            ("Arial", "C:\\Windows\\Fonts\\arial.ttf"),
-            ("Roboto", "/system/fonts/Roboto-Regular.ttf"),
+        // Curated cross-platform candidates with family/weight/style metadata.
+        // Missing files are skipped; duplicate faces are avoided by path.
+        const CANDIDATES: &[(&str, u16, FontStyle, &str)] = &[
+            ("DejaVu Sans", 400, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            ("DejaVu Sans", 700, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            ("DejaVu Sans", 400, FontStyle::Italic, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"),
+            ("DejaVu Sans", 700, FontStyle::Italic, "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf"),
+            ("DejaVu Serif", 400, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            ("DejaVu Serif", 700, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+            ("DejaVu Sans Mono", 400, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            ("DejaVu Sans Mono", 700, FontStyle::Normal, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"),
+            ("Liberation Sans", 400, FontStyle::Normal, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+            ("Liberation Sans", 700, FontStyle::Normal, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+            ("Liberation Sans", 400, FontStyle::Italic, "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf"),
+            ("Liberation Sans", 700, FontStyle::Italic, "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"),
+            ("Liberation Serif", 400, FontStyle::Normal, "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
+            ("Liberation Serif", 700, FontStyle::Normal, "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
+            ("Liberation Mono", 400, FontStyle::Normal, "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+            ("FreeSans", 400, FontStyle::Normal, "/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
+            ("Arial", 400, FontStyle::Normal, "C:\\Windows\\Fonts\\arial.ttf"),
+            ("Arial", 700, FontStyle::Normal, "C:\\Windows\\Fonts\\arialbd.ttf"),
+            ("Arial", 400, FontStyle::Italic, "C:\\Windows\\Fonts\\ariali.ttf"),
+            ("Roboto", 400, FontStyle::Normal, "/system/fonts/Roboto-Regular.ttf"),
+            ("Roboto", 700, FontStyle::Normal, "/system/fonts/Roboto-Bold.ttf"),
+            ("Roboto", 400, FontStyle::Italic, "/system/fonts/Roboto-Italic.ttf"),
         ];
-        for (family, path) in candidates {
-            if Path::new(path).exists() && db.add_font_file(path, family, 0).is_ok() {
-                if db.len() >= 2 {
-                    break;
-                }
+        for &(family, weight, style, path) in CANDIDATES {
+            if db.len() >= 16 {
+                break;
+            }
+            if Path::new(path).exists() {
+                let _ = db.add_font_file_with_style(path, family, 0, weight, style);
             }
         }
         db
     }
+}
+
+fn normalize_family_name(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| c == '\'' || c == '"')
+        .trim()
+        .to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1128,6 +1322,78 @@ mod tests {
             too_big.insert_glyph_metrics(GlyphKey::new(0, 1, 12.0), metrics, &[]),
             Err(TextError::GlyphTooLarge(_, _)) | Err(TextError::AtlasFull(_, _))
         ));
+    }
+
+    fn test_font_bytes() -> Option<Vec<u8>> {
+        let candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ];
+        candidates
+            .iter()
+            .find_map(|p| std::fs::read(p).ok())
+            .filter(|b| !b.is_empty())
+    }
+
+    #[test]
+    fn font_database_matches_family_weight_and_style() {
+        let Some(bytes) = test_font_bytes() else {
+            eprintln!("skip: no system font");
+            return;
+        };
+        let mut db = FontDatabase::new();
+        assert!(db.select_face(&FontQuery::new("Alpha", 400, false)).is_none());
+        let a_reg = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 400, FontStyle::Normal)
+            .unwrap();
+        let a_bold = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 700, FontStyle::Normal)
+            .unwrap();
+        let a_italic = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 400, FontStyle::Italic)
+            .unwrap();
+        let b_reg = db
+            .add_font_bytes_with_style(bytes.clone(), "Beta", 0, 400, FontStyle::Normal)
+            .unwrap();
+        let a_bold_italic = db
+            .add_font_bytes_with_style(bytes.clone(), "Alpha", 0, 700, FontStyle::Italic)
+            .unwrap();
+        // Backward-compatible add defaults to weight 400 normal style.
+        let fallback = db.add_font_bytes(bytes.clone(), "Gamma", 0).unwrap();
+        assert_eq!(db.face(a_reg).unwrap().weight, 400);
+        assert_eq!(db.face(a_reg).unwrap().style, FontStyle::Normal);
+        assert_eq!(db.face(a_bold).unwrap().weight, 700);
+        assert_eq!(db.face(a_italic).unwrap().style, FontStyle::Italic);
+        assert_eq!(db.face(fallback).unwrap().weight, 400);
+
+        // Family matching is case-insensitive and ignores quotes/whitespace.
+        assert_eq!(db.select_face(&FontQuery::new("Alpha", 400, false)), Some(a_reg));
+        assert_eq!(db.select_face(&FontQuery::new("  'alpha' ", 400, false)), Some(a_reg));
+        // Bold/italic weight/style selection within the requested family.
+        assert_eq!(db.select_face(&FontQuery::new("Alpha", 700, false)), Some(a_bold));
+        assert_eq!(db.select_face(&FontQuery::new("Alpha", 400, true)), Some(a_italic));
+        assert_eq!(db.select_face(&FontQuery::new("Alpha", 700, true)), Some(a_bold_italic));
+        // Family order/availability wins over style metadata in another family.
+        assert_eq!(db.select_face(&FontQuery::new("Missing, Beta", 700, true)), Some(b_reg));
+        assert_eq!(db.select_face_for_text("Beta", true, false), Some(b_reg));
+        // Missing family falls back across all faces by style/weight proximity.
+        assert_eq!(db.select_face(&FontQuery::new("Missing", 700, false)), Some(a_bold));
+        // Empty family selects closest weight/style globally.
+        assert_eq!(db.select_face(&FontQuery::new("", 400, false)), Some(a_reg));
+
+        // Shaping uses the selected face index on every glyph.
+        let engine = TextEngine::new(db);
+        for idx in [a_bold, a_italic, b_reg] {
+            let style = TextStyle {
+                font_size: 18.0,
+                font_index: idx,
+                ..Default::default()
+            };
+            let shaped = engine.shape("Rg", &style, None).unwrap();
+            assert!(shaped.glyph_count > 0);
+            assert!(shaped.glyphs().all(|g| g.font_index == idx));
+        }
     }
 
     #[test]

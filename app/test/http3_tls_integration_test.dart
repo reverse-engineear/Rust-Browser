@@ -827,10 +827,16 @@ class _MockQuicH3Server {
 void main() {
   final hasOpenSsl = _opensslAvailable();
   late _TestPki pki;
+  final savedProxyOverride = PageLoader.proxyOverride;
   setUpAll(() {
+    // Isolate tests from ambient proxy environment variables so loopback and
+    // Alt-Svc routing decisions are deterministic.
+    PageLoader.proxyOverride = ProxyConfig.direct;
+    PageLoader.http3RouteManager.clearSync();
     if (hasOpenSsl) pki = _generateTestPki();
   });
   tearDownAll(() {
+    PageLoader.proxyOverride = savedProxyOverride;
     if (hasOpenSsl) pki.dispose();
   });
   final opensslSkip = hasOpenSsl ? null : 'openssl CLI unavailable';
@@ -2121,7 +2127,8 @@ void main() {
     setUp(() async {
       cacheDir = Directory.systemTemp.createTempSync('rb_h3_loader_');
       PageLoader.httpCacheDirOverride = cacheDir.path;
-      PageLoader.proxyOverride = null;
+      // Direct by default so ambient proxy env vars don't hide Alt-Svc routing.
+      PageLoader.proxyOverride = ProxyConfig.direct;
       PageLoader.enableHttp2 = true;
       PageLoader.http2PriorKnowledgeHosts.clear();
       PageLoader.tlsStrict = true;
@@ -2401,7 +2408,7 @@ void main() {
           PageLoader.http3RouteDecisionFor(Uri.parse('https://origin.test/path'));
       expect(proxied.useHttp3, isFalse);
       expect(proxied.reason, 'proxy');
-      PageLoader.proxyOverride = null;
+      PageLoader.proxyOverride = ProxyConfig.direct;
       final plain =
           PageLoader.http3RouteDecisionFor(Uri.parse('http://origin.test/path'));
       expect(plain.useHttp3, isFalse);
@@ -2563,6 +2570,74 @@ void _signCsr({
     '-extfile',
     extPath,
     ...extra,
+  ]);
+}
+
+/// Signs an already-expired certificate. OpenSSL >= 3.2 accepts
+/// `-not_before`/`-not_after` on `x509 -req`; older 3.x releases only expose
+/// explicit dates through `openssl ca -startdate/-enddate`, so fall back to a
+/// temporary CA database there.
+void _signExpiredCsr({
+  required String kind,
+  required String csrPath,
+  required String caCertPath,
+  required String caKeyPath,
+  required String outPath,
+  required String extPath,
+  required String notBefore,
+  required String notAfter,
+}) {
+  final probe = Process.runSync('openssl', <String>['x509', '-help']);
+  final help = '${probe.stdout}\n${probe.stderr}';
+  if (help.contains('-not_before')) {
+    _signCsr(
+      kind: kind,
+      csrPath: csrPath,
+      caCertPath: caCertPath,
+      caKeyPath: caKeyPath,
+      outPath: outPath,
+      extPath: extPath,
+      extra: <String>['-not_before', notBefore, '-not_after', notAfter],
+    );
+    return;
+  }
+  final dir = File(csrPath).parent;
+  final dbDir = Directory('${dir.path}/ca_db')..createSync(recursive: true);
+  Directory('${dbDir.path}/newcerts').createSync(recursive: true);
+  File('${dbDir.path}/index.txt').writeAsStringSync('');
+  File('${dbDir.path}/serial').writeAsStringSync('1000\n');
+  final configPath = '${dbDir.path}/openssl.cnf';
+  File(configPath).writeAsStringSync('''
+[ca]
+default_ca = CA_default
+[CA_default]
+dir = ${dbDir.path}
+database = \$dir/index.txt
+new_certs_dir = \$dir/newcerts
+certificate = $caCertPath
+private_key = $caKeyPath
+serial = \$dir/serial
+default_md = sha256
+policy = policy_any
+[policy_any]
+commonName = supplied
+''');
+  _runOpenssl(<String>[
+    'ca',
+    '-batch',
+    '-config',
+    configPath,
+    '-in',
+    csrPath,
+    '-out',
+    outPath,
+    '-startdate',
+    notBefore,
+    '-enddate',
+    notAfter,
+    '-extfile',
+    extPath,
+    '-notext',
   ]);
 }
 
@@ -2742,19 +2817,15 @@ _TestPki _generateTestPki() {
   // Negative variants signed by the RSA root.
   _generateKey('rsa', path('expired.key'));
   _generateCsr(path('expired.key'), path('expired.csr'), 'example.test');
-  _signCsr(
+  _signExpiredCsr(
     kind: 'rsa',
     csrPath: path('expired.csr'),
     caCertPath: path('rsa_root.pem'),
     caKeyPath: path('rsa_root.key'),
     outPath: path('expired.pem'),
     extPath: path('leaf.ext'),
-    extra: const <String>[
-      '-not_before',
-      '20200101000000Z',
-      '-not_after',
-      '20200102000000Z',
-    ],
+    notBefore: '20200101000000Z',
+    notAfter: '20200102000000Z',
   );
 
   _generateKey('rsa', path('wrong_host.key'));

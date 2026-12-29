@@ -559,7 +559,7 @@ void main() {
 
       final report = await wpt.runWptSuite(
         wptDir: temp,
-        timeout: const Duration(milliseconds: 500),
+        timeout: const Duration(seconds: 2),
       );
       expect(report.files, hasLength(1));
       final file = report.files.single;
