@@ -361,6 +361,11 @@ fn boa_worker() -> &'static BoaWorker {
         let (tx, rx) = mpsc::channel::<BoaJob>();
         std::thread::Builder::new()
             .name("boa-runtime".into())
+            // Large real-world bundles (for example MediaWiki's combined
+            // scripts) recurse deeper through Boa's parser/interpreter than
+            // the default 2 MiB worker stack allows. Reserve 32 MiB so deep
+            // JavaScript cannot overflow the Boa worker stack.
+            .stack_size(32 * 1024 * 1024)
             .spawn(move || {
                 ON_WORKER.with(|w| w.set(true));
                 while let Ok(job) = rx.recv() {

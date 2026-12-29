@@ -26,10 +26,17 @@ Flutter shell `app/`, scripts, tests, CI, docs). Status categories:
   0.0209/0.0294/0.0068); Linux sandbox demo pass; CDM static checks 155;
   WebView static checks 378; MSE static checks 325; GPU surface Linux static
   checks 178; keystore static checks pass.
-- Live smoke (pre-latest perf/refactor changes, network-dependent): 14–15 of
-  16 sites loaded; BBC/old.reddit/GitHub occasionally timeout; old.reddit
-  custom-element page still renders blank; Python/Bing/Node JS errors were
-  fixed in the last live JS pass.
+- Live smoke (2026-12-29 latest, release engine, network-dependent): 13 of 16
+  sites returned HTTP 200 and rendered non-empty scenes (example.com, Hacker
+  News, Wikipedia, GitHub, Google, Bing, DuckDuckGo HTML, Python.org, BBC,
+  rust-lang.org, Node.js, Lobsters, httpbin). W3C and old.reddit returned HTTP
+  403 challenge/blocked bodies (rendered error pages, boxes=0..16). MDN
+  fetched (118 KB HTML, 57 KB CSS) and laid out without modules, but executing
+  its 50 KB `index.*.js` module bundle hangs the Boa interpreter (timeout
+  instead of crash); module-free layouts complete in ~0.2 s. Google/BBC
+  emitted non-fatal JS errors (`structuredClone` missing / callable TypeError).
+  Fixed during this run: Unicode-safe `!important` trimming (GitHub CSS
+  panic) and a 32 MiB Boa worker stack for deep real-world bundles.
 - Important caveat: these are project tests, not upstream WPT/Test262
   conformance or side-by-side Chromium/Firefox benchmarks.
 

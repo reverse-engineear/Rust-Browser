@@ -4866,10 +4866,13 @@ fn strip_css_comments(css: &str) -> String {
 fn strip_important(v: &str) -> (&str, bool) {
     let t = v.trim_end();
     let bytes = t.as_bytes();
-    if bytes.len() >= "!important".len() {
-        let split = bytes.len() - "!important".len();
-        if t[split..].eq_ignore_ascii_case("!important") {
-            return (t[..split].trim_end(), true);
+    let suffix = b"!important";
+    if bytes.len() >= suffix.len() {
+        let split = bytes.len() - suffix.len();
+        if bytes[split..].eq_ignore_ascii_case(suffix) {
+            // The suffix is ASCII, so `split` is a valid UTF-8 boundary.
+            let prefix = t.get(..split).unwrap_or(t).trim_end();
+            return (prefix, true);
         }
     }
     (t, false)
@@ -20973,6 +20976,19 @@ mod tests {
             .expect("b");
         assert!(a.w >= 56.0 && a.w <= 100.01, "a.w={}", a.w);
         assert!(b.w > a.w, "a.w={} b.w={}", a.w, b.w);
+    }
+
+    #[test]
+    fn strip_important_handles_trailing_multibyte_utf8_values() {
+        let (value, important) = strip_important("\"⇛⇛⇛⇛⇛\"");
+        assert_eq!(value, "\"⇛⇛⇛⇛⇛\"");
+        assert!(!important);
+        let (value, important) = strip_important("red !IMPORTANT");
+        assert_eq!(value, "red");
+        assert!(important);
+        let (value, important) = strip_important("content:\"⇛\" !important");
+        assert_eq!(value, "content:\"⇛\"");
+        assert!(important);
     }
 
     #[test]
