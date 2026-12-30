@@ -47,13 +47,21 @@ this.VideoControlsWidget = class {
   switchImpl() {
     let newImpl;
     let pageURI = this.document.documentURI;
+    const video = this.element.localName == "video" ? this.element : null;
+    const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
     if (
-      this.element.localName == "video" &&
-      this.prefs["media.waterfox.custom-player.ui.enabled"]
+      video &&
+      this.prefs["media.waterfox.custom-player.ui.enabled"] &&
+      !siteOwned
     ) {
       // Engine/browser-level custom player UI: shown for every <video>
-      // regardless of the page's `controls` attribute (no extension bridge).
+      // regardless of the page's `controls` attribute (no extension bridge),
+      // except sites such as YouTube that draw their own player controls.
       newImpl = WaterfoxCustomPlayerImplWidget;
+    } else if (siteOwned) {
+      // Let the site control its own player UI instead of drawing a second
+      // overlapping control layer in the UA widget.
+      newImpl = undefined;
     } else if (this.element.controls) {
       newImpl = VideoControlsImplWidget;
     } else if (this.isMobile) {
@@ -119,6 +127,21 @@ this.VideoControlsWidget = class {
 
   // If you change this, also change SEEK_TIME_SECS in PictureInPictureChild.sys.mjs
   static SEEK_TIME_SECS = 5;
+
+  static isSiteOwnedPlayerVideo(video) {
+    try {
+      const host = video.ownerDocument?.location?.hostname || "";
+      if (
+        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host)
+      ) {
+        return true;
+      }
+    } catch (_) {}
+    if (video.classList && video.classList.contains("html5-main-video")) {
+      return true;
+    }
+    return !!(video.closest && video.closest(".html5-video-player"));
+  }
 
   static isPictureInPictureVideo(someVideo) {
     return someVideo.isCloningElementVisually;

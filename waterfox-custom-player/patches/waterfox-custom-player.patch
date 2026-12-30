@@ -1,7 +1,7 @@
-From 6c3cdc4707bfeab6731a77e020c04576822a3374 Mon Sep 17 00:00:00 2001
+From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/4] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 1/5] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4824,10 +4824,10 @@ index cc10d67278..e2ef04e405 100644
 2.43.0
 
 
-From a19de3f21669981fdac81f250ccbc746591c5f04 Mon Sep 17 00:00:00 2001
+From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/4] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 2/5] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -5018,7 +5018,8 @@ index 0000000000..b35f786a62
 +  return mInner->Flush();
 +}
 +
-+RefPtr<ShutdownPromise> CustomPlayerVideoDecoder::Shutdown() {
++RefPtr<MediaDataDecoder::ShutdownPromise>
++CustomPlayerVideoDecoder::Shutdown() {
 +  if (!mInner) {
 +    return ShutdownPromise::CreateAndResolve(true, __func__);
 +  }
@@ -6658,10 +6659,10 @@ index 0000000000..d05105efad
 2.43.0
 
 
-From 43aa90b99d0e9a073484c17286c5842dad17782f Mon Sep 17 00:00:00 2001
+From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 3/4] Add UC/ReVanced-style source-level custom video player UI
+Subject: [PATCH 3/5] Add UC/ReVanced-style source-level custom video player UI
  for Waterfox
 
 ---
@@ -7375,10 +7376,10 @@ index 48b41881dc..8adc6be573 100644
 2.43.0
 
 
-From 3841b3329388c4ff2fb96f4e909351395f624281 Mon Sep 17 00:00:00 2001
+From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 4/4] Split custom player prefs: enable UC UI by default, keep
+Subject: [PATCH 4/5] Split custom player prefs: enable UC UI by default, keep
  Rust engine opt-in
 
 ---
@@ -7514,6 +7515,335 @@ index 7a294de114..1d87ae39b4 100644
  this.WaterfoxCustomPlayerImplWidget = class {
    constructor(shadowRoot, prefs) {
      this.shadowRoot = shadowRoot;
+-- 
+2.43.0
+
+
+From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 08:13:37 +0000
+Subject: [PATCH 5/5] Fix custom player build, icons, theme, YouTube overlap
+ and restore top tabs
+
+---
+ .../customplayer/CustomPlayerVideoDecoder.cpp |   3 +-
+ toolkit/content/widgets/videocontrols.js      |  29 ++++-
+ .../themes/shared/media/waterfox-player.css   | 120 ++++++++++++++----
+ waterfox/browser/app/profile/03-features.js   |   2 +
+ 4 files changed, 121 insertions(+), 33 deletions(-)
+
+diff --git a/dom/media/platforms/customplayer/CustomPlayerVideoDecoder.cpp b/dom/media/platforms/customplayer/CustomPlayerVideoDecoder.cpp
+index b35f786a62..3ca5e6942f 100644
+--- a/dom/media/platforms/customplayer/CustomPlayerVideoDecoder.cpp
++++ b/dom/media/platforms/customplayer/CustomPlayerVideoDecoder.cpp
+@@ -73,8 +73,7 @@ RefPtr<MediaDataDecoder::FlushPromise> CustomPlayerVideoDecoder::Flush() {
+   return mInner->Flush();
+ }
+ 
+-RefPtr<MediaDataDecoder::ShutdownPromise>
+-CustomPlayerVideoDecoder::Shutdown() {
++RefPtr<ShutdownPromise> CustomPlayerVideoDecoder::Shutdown() {
+   if (!mInner) {
+     return ShutdownPromise::CreateAndResolve(true, __func__);
+   }
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index 1d87ae39b4..bdb831442f 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -47,13 +47,21 @@ this.VideoControlsWidget = class {
+   switchImpl() {
+     let newImpl;
+     let pageURI = this.document.documentURI;
++    const video = this.element.localName == "video" ? this.element : null;
++    const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
+     if (
+-      this.element.localName == "video" &&
+-      this.prefs["media.waterfox.custom-player.ui.enabled"]
++      video &&
++      this.prefs["media.waterfox.custom-player.ui.enabled"] &&
++      !siteOwned
+     ) {
+       // Engine/browser-level custom player UI: shown for every <video>
+-      // regardless of the page's `controls` attribute (no extension bridge).
++      // regardless of the page's `controls` attribute (no extension bridge),
++      // except sites such as YouTube that draw their own player controls.
+       newImpl = WaterfoxCustomPlayerImplWidget;
++    } else if (siteOwned) {
++      // Let the site control its own player UI instead of drawing a second
++      // overlapping control layer in the UA widget.
++      newImpl = undefined;
+     } else if (this.element.controls) {
+       newImpl = VideoControlsImplWidget;
+     } else if (this.isMobile) {
+@@ -120,6 +128,21 @@ this.VideoControlsWidget = class {
+   // If you change this, also change SEEK_TIME_SECS in PictureInPictureChild.sys.mjs
+   static SEEK_TIME_SECS = 5;
+ 
++  static isSiteOwnedPlayerVideo(video) {
++    try {
++      const host = video.ownerDocument?.location?.hostname || "";
++      if (
++        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host)
++      ) {
++        return true;
++      }
++    } catch (_) {}
++    if (video.classList && video.classList.contains("html5-main-video")) {
++      return true;
++    }
++    return !!(video.closest && video.closest(".html5-video-player"));
++  }
++
+   static isPictureInPictureVideo(someVideo) {
+     return someVideo.isCloningElementVisually;
+   }
+diff --git a/toolkit/themes/shared/media/waterfox-player.css b/toolkit/themes/shared/media/waterfox-player.css
+index ac3ce60544..300007aa3e 100644
+--- a/toolkit/themes/shared/media/waterfox-player.css
++++ b/toolkit/themes/shared/media/waterfox-player.css
+@@ -9,7 +9,59 @@
+   direction: ltr;
+   user-select: none;
+   font: 13px/1.2 sans-serif;
+-  color: #fff;
++  color-scheme: light dark;
++
++  --wfx-accent: #ff8a00;
++  --wfx-accent-soft: rgba(255, 138, 0, .28);
++  --wfx-text: #fff;
++  --wfx-text-muted: rgba(255, 255, 255, .82);
++  --wfx-icon-fill: currentColor;
++  --wfx-control-bg: rgba(10, 10, 12, .62);
++  --wfx-control-hover: rgba(24, 24, 30, .86);
++  --wfx-surface: rgba(16, 18, 24, .96);
++  --wfx-surface-text: #fff;
++  --wfx-border: rgba(255, 255, 255, .14);
++  --wfx-track: rgba(255, 255, 255, .24);
++  --wfx-track-buffer: rgba(255, 255, 255, .55);
++  --wfx-thumb-border: #fff;
++  --wfx-hover-bg: rgba(255, 255, 255, .16);
++  --wfx-toast-bg: rgba(0, 0, 0, .78);
++  --wfx-toast-text: #fff;
++  --wfx-shadow: 0 6px 20px rgba(0, 0, 0, .45);
++  --wfx-button-shadow: 0 2px 10px rgba(0, 0, 0, .35);
++  --wfx-text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
++  --wfx-gradient-top: rgba(0, 0, 0, .55);
++  --wfx-gradient-bottom: rgba(0, 0, 0, .82);
++
++  color: var(--wfx-text);
++  -moz-context-properties: fill, fill-opacity;
++  fill: var(--wfx-icon-fill);
++}
++
++@media (prefers-color-scheme: light) {
++  .wfx-player {
++    --wfx-surface: rgba(250, 251, 253, .97);
++    --wfx-surface-text: #12151c;
++    --wfx-border: rgba(0, 0, 0, .16);
++    --wfx-hover-bg: rgba(255, 255, 255, .18);
++    --wfx-accent-soft: rgba(255, 138, 0, .22);
++  }
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  .wfx-player {
++    --wfx-accent: #ffd400;
++    --wfx-accent-soft: rgba(255, 212, 0, .35);
++    --wfx-control-bg: #000;
++    --wfx-control-hover: #1a1a1a;
++    --wfx-surface: #000;
++    --wfx-surface-text: #fff;
++    --wfx-border: #fff;
++    --wfx-track: rgba(255, 255, 255, .6);
++    --wfx-track-buffer: rgba(255, 255, 255, .85);
++    --wfx-hover-bg: rgba(255, 255, 255, .25);
++    --wfx-text-shadow: none;
++  }
+ }
+ 
+ .wfx-player [hidden] { display: none !important; }
+@@ -32,18 +84,24 @@
+ .wfx-player.wfx-idle { cursor: none; }
+ .wfx-ui button, .wfx-ui input { pointer-events: auto; }
+ 
++.wfx-ui button:focus-visible,
++.wfx-ui input:focus-visible {
++  outline: 2px solid var(--wfx-accent);
++  outline-offset: 2px;
++}
++
+ .wfx-gradient-top {
+   position: absolute;
+   left: 0; right: 0; top: 0;
+   height: 22%;
+-  background: linear-gradient(to bottom, rgba(0,0,0,.55), rgba(0,0,0,0));
++  background: linear-gradient(to bottom, var(--wfx-gradient-top), transparent);
+   pointer-events: none;
+ }
+ .wfx-gradient-bottom {
+   position: absolute;
+   left: 0; right: 0; bottom: 0;
+   height: 38%;
+-  background: linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0));
++  background: linear-gradient(to top, var(--wfx-gradient-bottom), transparent);
+   pointer-events: none;
+ }
+ 
+@@ -54,8 +112,8 @@
+   transform: translate(-50%, -50%);
+   padding: 8px 16px;
+   border-radius: 999px;
+-  background: rgba(0,0,0,.72);
+-  color: #fff;
++  background: var(--wfx-toast-bg);
++  color: var(--wfx-toast-text);
+   font-size: 18px;
+   font-weight: 700;
+   pointer-events: none;
+@@ -75,16 +133,16 @@
+ .wfx-round {
+   border: 0;
+   border-radius: 50%;
+-  background: rgba(10, 10, 12, .62);
+-  color: #fff;
++  background: var(--wfx-control-bg);
++  color: var(--wfx-text);
+   cursor: pointer;
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+-  box-shadow: 0 2px 10px rgba(0,0,0,.35);
++  box-shadow: var(--wfx-button-shadow);
+   transition: transform 120ms ease, background 120ms ease;
+ }
+-.wfx-round:hover { transform: scale(1.06); background: rgba(20, 20, 24, .82); }
++.wfx-round:hover { transform: scale(1.06); background: var(--wfx-control-hover); }
+ .wfx-big-play {
+   width: 64px;
+   height: 64px;
+@@ -92,7 +150,9 @@
+   background-repeat: no-repeat;
+   background-position: center;
+   background-size: 34px 34px;
+-  background-color: rgba(10, 10, 12, .62);
++  background-color: var(--wfx-control-bg);
++  -moz-context-properties: fill, fill-opacity;
++  fill: var(--wfx-icon-fill);
+ }
+ .wfx-paused .wfx-big-play {
+   background-image: url(chrome://global/skin/media/play-fill.svg);
+@@ -135,21 +195,21 @@
+   border-radius: 999px;
+   background: linear-gradient(
+     to right,
+-    #ff8a00 0%,
+-    #ff8a00 var(--wfx-progress),
+-    rgba(255,255,255,.55) var(--wfx-progress),
+-    rgba(255,255,255,.55) var(--wfx-buffered),
+-    rgba(255,255,255,.24) var(--wfx-buffered),
+-    rgba(255,255,255,.24) 100%
++    var(--wfx-accent) 0%,
++    var(--wfx-accent) var(--wfx-progress),
++    var(--wfx-track-buffer) var(--wfx-progress),
++    var(--wfx-track-buffer) var(--wfx-buffered),
++    var(--wfx-track) var(--wfx-buffered),
++    var(--wfx-track) 100%
+   );
+ }
+ .wfx-seek::-moz-range-thumb {
+   width: 13px;
+   height: 13px;
+-  border: 2px solid #fff;
++  border: 2px solid var(--wfx-thumb-border);
+   border-radius: 50%;
+-  background: #ff8a00;
+-  box-shadow: 0 1px 4px rgba(0,0,0,.5);
++  background: var(--wfx-accent);
++  box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+ }
+ .wfx-seek:hover::-moz-range-thumb { transform: scale(1.12); }
+ 
+@@ -164,7 +224,8 @@
+   font-size: 12px;
+   font-variant-numeric: tabular-nums;
+   white-space: nowrap;
+-  text-shadow: 0 1px 2px rgba(0,0,0,.8);
++  text-shadow: var(--wfx-text-shadow);
++  color: var(--wfx-text);
+   margin-left: 4px;
+ }
+ .wfx-icon {
+@@ -177,9 +238,12 @@
+   background-repeat: no-repeat;
+   background-position: center;
+   background-size: 20px 20px;
++  color: var(--wfx-text);
+   cursor: pointer;
++  -moz-context-properties: fill, fill-opacity;
++  fill: var(--wfx-icon-fill);
+ }
+-.wfx-icon:hover, .wfx-text-btn:hover { background-color: rgba(255,255,255,.16); }
++.wfx-icon:hover, .wfx-text-btn:hover { background-color: var(--wfx-hover-bg); }
+ .wfx-small-play {
+   background-image: url(chrome://global/skin/media/pause-fill.svg);
+ }
+@@ -194,7 +258,7 @@
+   border: 0;
+   border-radius: 6px;
+   background: transparent;
+-  color: #fff;
++  color: var(--wfx-text);
+   cursor: pointer;
+   font-size: 12px;
+   font-weight: 700;
+@@ -203,7 +267,7 @@
+ }
+ .wfx-volume {
+   width: 60px;
+-  accent-color: #ff8a00;
++  accent-color: var(--wfx-accent);
+   pointer-events: auto;
+ }
+ .wfx-menu-wrap { position: relative; pointer-events: auto; }
+@@ -214,9 +278,9 @@
+   min-width: 86px;
+   padding: 4px;
+   border-radius: 8px;
+-  background: rgba(16, 18, 24, .96);
+-  border: 1px solid rgba(255,255,255,.14);
+-  box-shadow: 0 6px 20px rgba(0,0,0,.45);
++  background: var(--wfx-surface);
++  border: 1px solid var(--wfx-border);
++  box-shadow: var(--wfx-shadow);
+   display: flex;
+   flex-direction: column;
+   gap: 2px;
+@@ -226,10 +290,10 @@
+   border: 0;
+   border-radius: 5px;
+   background: transparent;
+-  color: #fff;
++  color: var(--wfx-surface-text);
+   text-align: left;
+   padding: 6px 10px;
+   font-size: 12px;
+   cursor: pointer;
+ }
+-.wfx-speed-item:hover { background: rgba(255,138,0,.28); }
++.wfx-speed-item:hover { background: var(--wfx-accent-soft); }
+diff --git a/waterfox/browser/app/profile/03-features.js b/waterfox/browser/app/profile/03-features.js
+index 6de3d38788..f365adee7f 100644
+--- a/waterfox/browser/app/profile/03-features.js
++++ b/waterfox/browser/app/profile/03-features.js
+@@ -94,6 +94,8 @@ pref("browser.startup.upgradeDialog.enabled", true);
+ 
+ pref("sidebar.revamp", true);
+ pref("sidebar.revamp.defaultLauncherVisible", true);
++pref("sidebar.verticalTabs", false);
++pref("sidebar.visibility", "always-show");
+ pref("sidebar.autoHide", false);
+ pref("sidebar.main.defaultTools", "aichat,syncedtabs,history,bookmarks,opentabs,feeds");
+ pref("sidebar.newTool.migration.feeds", "{}");
 -- 
 2.43.0
 

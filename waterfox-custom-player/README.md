@@ -94,4 +94,10 @@ overlay copy.
   CSS and UA-widget shadow DOM all pass the automated test.
 - Custom decoder pref verified: `WaterfoxCustomPlayer` wraps the FFmpeg decoder
   module and playback succeeds.
+- YouTube/site-owned player pages skip the custom overlay so native site
+  controls do not overlap; normal `<video>` pages still use the custom UI.
+- Custom player icons use `context-fill` with theme-aware CSS variables for
+  light/dark and high-contrast modes.
+- Browser UI defaults keep the standard top tab strip while exposing the
+  left sidebar tools rail.
 - JS syntax of `videocontrols.js` was checked with `node --check`.
