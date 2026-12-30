@@ -83,13 +83,15 @@ overlay copy.
 
 ## Build status in this environment
 
-- Rust crate: `cargo test` passes (34 tests).
+- Rust crate: `cargo test` passes (39 tests, including FFmpeg integration).
 - Waterfox configure: succeeds after bootstrapping Clang/sysroot toolchains and
   initializing the `waterfox/browser/locales` l10n submodule.
-- Full Waterfox build: configure succeeds after bootstrapping toolchains and
-  initializing the l10n submodule; build started with the Mozilla build system
-  but stopped during the Rust workspace stage at `firefox-on-glean` under the
-  local sccache setup (direct rustc of the same command succeeded). The
-  customplayer C++ files were not reached because the Rust stage failed first;
-  rerun in a clean full build host/disable sccache to compile the C++/UI
-  changes. JS syntax of `videocontrols.js` was checked with `node --check`.
+- Full Waterfox build: succeeds with sccache disabled and the
+  `CustomPlayerVideoDecoder::Shutdown()` return type fixed to the global
+  `RefPtr<ShutdownPromise>` API (`Waterfox 153.9.0esr`).
+- Custom player UI verified in the built browser: works for `<video>` without a
+  `controls` attribute; play/pause, ±10s seek, speed menu, mute/volume, custom
+  CSS and UA-widget shadow DOM all pass the automated test.
+- Custom decoder pref verified: `WaterfoxCustomPlayer` wraps the FFmpeg decoder
+  module and playback succeeds.
+- JS syntax of `videocontrols.js` was checked with `node --check`.

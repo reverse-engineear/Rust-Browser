@@ -73,8 +73,7 @@ RefPtr<MediaDataDecoder::FlushPromise> CustomPlayerVideoDecoder::Flush() {
   return mInner->Flush();
 }
 
-RefPtr<MediaDataDecoder::ShutdownPromise>
-CustomPlayerVideoDecoder::Shutdown() {
+RefPtr<ShutdownPromise> CustomPlayerVideoDecoder::Shutdown() {
   if (!mInner) {
     return ShutdownPromise::CreateAndResolve(true, __func__);
   }
