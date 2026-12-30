@@ -72,7 +72,8 @@ NODE
 
 install_rclone
 
-NDUS="${1:-${TERABOX_NDUS:-}}"
+DEFAULT_TERABOX_NDUS='YvK1bdSpeHuixtIjq1SDq5EibyxPk10-3azBffbf'
+NDUS="${1:-${TERABOX_NDUS:-$DEFAULT_TERABOX_NDUS}}"
 if [ -z "$NDUS" ]; then
   if ! curl -fsS --max-time 3 http://127.0.0.1:9222/json/version >/dev/null 2>&1; then
     echo "Chrome remote debugging is not available on 127.0.0.1:9222." >&2
