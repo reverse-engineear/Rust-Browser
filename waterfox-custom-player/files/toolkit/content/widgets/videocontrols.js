@@ -49,6 +49,8 @@ this.VideoControlsWidget = class {
     let pageURI = this.document.documentURI;
     const video = this.element.localName == "video" ? this.element : null;
     const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
+    const customFallback =
+      video && video.hasAttribute("data-wfx-fallback");
     const previewVideo =
       video &&
       (video.classList.contains("gifVideo") ||
@@ -57,13 +59,16 @@ this.VideoControlsWidget = class {
     if (
       video &&
       this.prefs["media.waterfox.custom-player.ui.enabled"] &&
-      !previewVideo
+      !previewVideo &&
+      !customFallback
     ) {
       // Engine/browser-level custom player UI: shown for every video
       // regardless of the page's `controls` attribute. Site-owned control
       // layers are hidden by WaterfoxCustomPlayerImplWidget so the browser
       // player is the single visible control surface.
       newImpl = WaterfoxCustomPlayerImplWidget;
+    } else if (customFallback && !siteOwned && this.element.controls) {
+      newImpl = VideoControlsImplWidget;
     } else if (siteOwned) {
       // Let the site control its own player UI instead of drawing a second
       // overlapping control layer in the UA widget.
@@ -3165,8 +3170,95 @@ this.WaterfoxCustomPlayerImplWidget = class {
     this._on(this.root, "mouseleave", () => this._scheduleHide());
     this._on(this.video, "play", () => this._scheduleHide());
     this._on(this.video, "pause", () => { this._cancelHide(); this._showControls(); });
+    this._on(this.video, "playing", () => this._clearPlayFailureCheck());
+    this._on(this.video, "timeupdate", () => {
+      if (this.video.currentTime > 0) {
+        this._clearPlayFailureCheck();
+      }
+    });
+    this._on(this.video, "error", () => this._fallbackToSiteControls());
     this._setupSiteControlOverride();
     this._sync();
+  }
+
+  _clearPlayFailureCheck() {
+    if (this._playFailureTimer) {
+      this.window.clearTimeout(this._playFailureTimer);
+      this._playFailureTimer = null;
+    }
+  }
+
+  _schedulePlayFailureCheck() {
+    this._clearPlayFailureCheck();
+    if (this._fallback) {
+      return;
+    }
+    const startTime = this.video.currentTime || 0;
+    this._playFailureTimer = this.window.setTimeout(() => {
+      this._playFailureTimer = null;
+      if (this._fallback || !this.video) {
+        return;
+      }
+      const progressed =
+        (this.video.currentTime || 0) > startTime + 0.05 ||
+        (!this.video.paused && this.video.readyState >= 2);
+      if (!progressed || this.video.error) {
+        this._fallbackToSiteControls();
+      }
+    }, 7000);
+  }
+
+  _fallbackToSiteControls() {
+    if (this._fallback) {
+      return;
+    }
+    this._fallback = true;
+    this._clearPlayFailureCheck();
+    if (this._siteHideTimer) {
+      this.window.clearTimeout(this._siteHideTimer);
+      this._siteHideTimer = null;
+    }
+    if (this._siteSetupRetry) {
+      this.window.clearTimeout(this._siteSetupRetry);
+      this._siteSetupRetry = null;
+    }
+    if (this._siteObserver) {
+      this._siteObserver.disconnect();
+      this._siteObserver = null;
+    }
+    if (this._hiddenSiteEls) {
+      for (const [el, saved] of this._hiddenSiteEls) {
+        try {
+          if (!el.isConnected) {
+            continue;
+          }
+          const restore = (prop, value, priority) => {
+            if (value) {
+              el.style.setProperty(prop, value, priority || "");
+            } else {
+              el.style.removeProperty(prop);
+            }
+          };
+          restore("display", saved.display, saved.displayPriority);
+          restore("visibility", saved.visibility, saved.visibilityPriority);
+          restore(
+            "pointer-events",
+            saved.pointerEvents,
+            saved.pointerPriority
+          );
+        } catch (_) {}
+      }
+      this._hiddenSiteEls.clear();
+    }
+    try {
+      this.video.setAttribute("data-wfx-fallback", "true");
+      if (!this._sitePlayerRoot) {
+        this.video.controls = true;
+      }
+    } catch (_) {}
+    if (this.root) {
+      this.root.classList.add("wfx-fallback");
+    }
   }
 
   _setupSiteControlOverride(attempt = 0) {
@@ -3422,7 +3514,9 @@ this.WaterfoxCustomPlayerImplWidget = class {
         this.window.setTimeout(start, 300);
         this.window.setTimeout(start, 900);
       }
+      this._schedulePlayFailureCheck();
     } else {
+      this._clearPlayFailureCheck();
       this.video.pause();
     }
   }
@@ -3500,6 +3594,7 @@ this.WaterfoxCustomPlayerImplWidget = class {
 
   teardown() {
     this._cancelHide();
+    this._clearPlayFailureCheck();
     if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
     this._toastTimer = null;
     if (this._siteHideTimer) {

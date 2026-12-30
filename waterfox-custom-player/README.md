@@ -98,6 +98,9 @@ overlay copy.
   YouTube and Pornhub; site-owned control layers are hidden so the browser
   player is the single visible control surface. Verified on real YouTube and
   Pornhub video pages, including playback via the custom controls.
+- Automatic fallback: if custom playback fails (media error or no progress
+  after play), the custom UI hides itself and restores the site’s own controls
+  (or native controls for standalone videos).
 - Custom player icons use `context-fill` with theme-aware CSS variables for
   light/dark and high-contrast modes.
 - Browser UI defaults keep the standard top tab strip while exposing the

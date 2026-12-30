@@ -65,6 +65,7 @@
 }
 
 .wfx-player [hidden] { display: none !important; }
+.wfx-player.wfx-fallback { display: none !important; }
 
 .wfx-hit {
   position: absolute;

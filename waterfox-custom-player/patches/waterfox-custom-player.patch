@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 01/11] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 01/12] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 02/11] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 02/12] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 03/11] Add UC/ReVanced-style source-level custom video player
+Subject: [PATCH 03/12] Add UC/ReVanced-style source-level custom video player
  UI for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 04/11] Split custom player prefs: enable UC UI by default,
+Subject: [PATCH 04/12] Split custom player prefs: enable UC UI by default,
  keep Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 05/11] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 05/12] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 06/11] Skip custom player overlay on common site-owned player
+Subject: [PATCH 06/12] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7909,7 +7909,7 @@ index bdb831442f..63954bdcad 100644
 From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:02:09 +0000
-Subject: [PATCH 07/11] Add Waterfox Aurora browser chrome redesign
+Subject: [PATCH 07/12] Add Waterfox Aurora browser chrome redesign
 
 ---
  browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
@@ -8189,7 +8189,7 @@ index 12d5982b12..cdbd168d58 100644
 From 2c4cbf8655d54ea98c4bff957ad9a3b22bbc55ed Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:43:18 +0000
-Subject: [PATCH 08/11] Add iOS-style glass UI layer
+Subject: [PATCH 08/12] Add iOS-style glass UI layer
 
 ---
  browser/themes/shared/browser-shared.css | 210 +++++++++++++++++++++++
@@ -8420,7 +8420,7 @@ index cdbd168d58..a915a18458 100644
 From e867f7f03ca5f79958d615223b5e35c19232dd46 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:51:47 +0000
-Subject: [PATCH 09/11] Exclude site player containers like Pornhub from custom
+Subject: [PATCH 09/12] Exclude site player containers like Pornhub from custom
  overlay
 
 ---
@@ -8469,7 +8469,7 @@ index 63954bdcad..0d76926d9b 100644
 From 312000c673904ab7b0800a2dbc4f7a8096d27c83 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 11:02:14 +0000
-Subject: [PATCH 10/11] Override site video controls with Waterfox custom
+Subject: [PATCH 10/12] Override site video controls with Waterfox custom
  player on every video
 
 ---
@@ -8784,7 +8784,7 @@ index 0d76926d9b..914c13d87e 100644
 From f72c3c323fd1a5fad5c8037d3a12ad42edbaa9ab Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 11:55:21 +0000
-Subject: [PATCH 11/11] Fix hovered player button background shorthand
+Subject: [PATCH 11/12] Fix hovered player button background shorthand
  resetting icon repeat
 
 ---
@@ -8835,6 +8835,180 @@ index 300007aa3e..6c810f791a 100644
  .wfx-small-play {
    background-image: url(chrome://global/skin/media/pause-fill.svg);
  }
+-- 
+2.43.0
+
+
+From b8790aef8010e7db2f0884849589885d55aeaebb Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 13:20:50 +0000
+Subject: [PATCH 12/12] Add automatic fallback to site controls when custom
+ player fails
+
+---
+ toolkit/content/widgets/videocontrols.js      | 97 ++++++++++++++++++-
+ .../themes/shared/media/waterfox-player.css   |  1 +
+ 2 files changed, 97 insertions(+), 1 deletion(-)
+
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index 914c13d87e..a2904120e6 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -49,6 +49,8 @@ this.VideoControlsWidget = class {
+     let pageURI = this.document.documentURI;
+     const video = this.element.localName == "video" ? this.element : null;
+     const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
++    const customFallback =
++      video && video.hasAttribute("data-wfx-fallback");
+     const previewVideo =
+       video &&
+       (video.classList.contains("gifVideo") ||
+@@ -57,13 +59,16 @@ this.VideoControlsWidget = class {
+     if (
+       video &&
+       this.prefs["media.waterfox.custom-player.ui.enabled"] &&
+-      !previewVideo
++      !previewVideo &&
++      !customFallback
+     ) {
+       // Engine/browser-level custom player UI: shown for every video
+       // regardless of the page's `controls` attribute. Site-owned control
+       // layers are hidden by WaterfoxCustomPlayerImplWidget so the browser
+       // player is the single visible control surface.
+       newImpl = WaterfoxCustomPlayerImplWidget;
++    } else if (customFallback && !siteOwned && this.element.controls) {
++      newImpl = VideoControlsImplWidget;
+     } else if (siteOwned) {
+       // Let the site control its own player UI instead of drawing a second
+       // overlapping control layer in the UA widget.
+@@ -3165,10 +3170,97 @@ this.WaterfoxCustomPlayerImplWidget = class {
+     this._on(this.root, "mouseleave", () => this._scheduleHide());
+     this._on(this.video, "play", () => this._scheduleHide());
+     this._on(this.video, "pause", () => { this._cancelHide(); this._showControls(); });
++    this._on(this.video, "playing", () => this._clearPlayFailureCheck());
++    this._on(this.video, "timeupdate", () => {
++      if (this.video.currentTime > 0) {
++        this._clearPlayFailureCheck();
++      }
++    });
++    this._on(this.video, "error", () => this._fallbackToSiteControls());
+     this._setupSiteControlOverride();
+     this._sync();
+   }
+ 
++  _clearPlayFailureCheck() {
++    if (this._playFailureTimer) {
++      this.window.clearTimeout(this._playFailureTimer);
++      this._playFailureTimer = null;
++    }
++  }
++
++  _schedulePlayFailureCheck() {
++    this._clearPlayFailureCheck();
++    if (this._fallback) {
++      return;
++    }
++    const startTime = this.video.currentTime || 0;
++    this._playFailureTimer = this.window.setTimeout(() => {
++      this._playFailureTimer = null;
++      if (this._fallback || !this.video) {
++        return;
++      }
++      const progressed =
++        (this.video.currentTime || 0) > startTime + 0.05 ||
++        (!this.video.paused && this.video.readyState >= 2);
++      if (!progressed || this.video.error) {
++        this._fallbackToSiteControls();
++      }
++    }, 7000);
++  }
++
++  _fallbackToSiteControls() {
++    if (this._fallback) {
++      return;
++    }
++    this._fallback = true;
++    this._clearPlayFailureCheck();
++    if (this._siteHideTimer) {
++      this.window.clearTimeout(this._siteHideTimer);
++      this._siteHideTimer = null;
++    }
++    if (this._siteSetupRetry) {
++      this.window.clearTimeout(this._siteSetupRetry);
++      this._siteSetupRetry = null;
++    }
++    if (this._siteObserver) {
++      this._siteObserver.disconnect();
++      this._siteObserver = null;
++    }
++    if (this._hiddenSiteEls) {
++      for (const [el, saved] of this._hiddenSiteEls) {
++        try {
++          if (!el.isConnected) {
++            continue;
++          }
++          const restore = (prop, value, priority) => {
++            if (value) {
++              el.style.setProperty(prop, value, priority || "");
++            } else {
++              el.style.removeProperty(prop);
++            }
++          };
++          restore("display", saved.display, saved.displayPriority);
++          restore("visibility", saved.visibility, saved.visibilityPriority);
++          restore(
++            "pointer-events",
++            saved.pointerEvents,
++            saved.pointerPriority
++          );
++        } catch (_) {}
++      }
++      this._hiddenSiteEls.clear();
++    }
++    try {
++      this.video.setAttribute("data-wfx-fallback", "true");
++      if (!this._sitePlayerRoot) {
++        this.video.controls = true;
++      }
++    } catch (_) {}
++    if (this.root) {
++      this.root.classList.add("wfx-fallback");
++    }
++  }
++
+   _setupSiteControlOverride(attempt = 0) {
+     if (this._sitePlayerRoot) {
+       return;
+@@ -3422,7 +3514,9 @@ this.WaterfoxCustomPlayerImplWidget = class {
+         this.window.setTimeout(start, 300);
+         this.window.setTimeout(start, 900);
+       }
++      this._schedulePlayFailureCheck();
+     } else {
++      this._clearPlayFailureCheck();
+       this.video.pause();
+     }
+   }
+@@ -3500,6 +3594,7 @@ this.WaterfoxCustomPlayerImplWidget = class {
+ 
+   teardown() {
+     this._cancelHide();
++    this._clearPlayFailureCheck();
+     if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
+     this._toastTimer = null;
+     if (this._siteHideTimer) {
+diff --git a/toolkit/themes/shared/media/waterfox-player.css b/toolkit/themes/shared/media/waterfox-player.css
+index 6c810f791a..5542c30e0d 100644
+--- a/toolkit/themes/shared/media/waterfox-player.css
++++ b/toolkit/themes/shared/media/waterfox-player.css
+@@ -65,6 +65,7 @@
+ }
+ 
+ .wfx-player [hidden] { display: none !important; }
++.wfx-player.wfx-fallback { display: none !important; }
+ 
+ .wfx-hit {
+   position: absolute;
 -- 
 2.43.0
 
