@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/7] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 1/8] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/7] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 2/8] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 3/7] Add UC/ReVanced-style source-level custom video player UI
+Subject: [PATCH 3/8] Add UC/ReVanced-style source-level custom video player UI
  for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 4/7] Split custom player prefs: enable UC UI by default, keep
+Subject: [PATCH 4/8] Split custom player prefs: enable UC UI by default, keep
  Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 5/7] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 5/8] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 6/7] Skip custom player overlay on common site-owned player
+Subject: [PATCH 6/8] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7909,7 +7909,7 @@ index bdb831442f..63954bdcad 100644
 From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:02:09 +0000
-Subject: [PATCH 7/7] Add Waterfox Aurora browser chrome redesign
+Subject: [PATCH 7/8] Add Waterfox Aurora browser chrome redesign
 
 ---
  browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
@@ -8179,6 +8179,237 @@ index 12d5982b12..cdbd168d58 100644
 +  .tabbrowser-tab[selected] > .tab-stack > .tab-background,
 +  .urlbar-background,
 +  #urlbar-background {
++    box-shadow: none !important;
++  }
++}
+-- 
+2.43.0
+
+
+From 2c4cbf8655d54ea98c4bff957ad9a3b22bbc55ed Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 09:43:18 +0000
+Subject: [PATCH 8/8] Add iOS-style glass UI layer
+
+---
+ browser/themes/shared/browser-shared.css | 210 +++++++++++++++++++++++
+ 1 file changed, 210 insertions(+)
+
+diff --git a/browser/themes/shared/browser-shared.css b/browser/themes/shared/browser-shared.css
+index cdbd168d58..a915a18458 100644
+--- a/browser/themes/shared/browser-shared.css
++++ b/browser/themes/shared/browser-shared.css
+@@ -1985,3 +1985,213 @@ sidebar-main {
+     box-shadow: none !important;
+   }
+ }
++
++/* ===== Waterfox Aurora iOS-inspired glass layer ===== */
++:root {
++  --wf-glass: light-dark(rgba(255, 255, 255, .62), rgba(18, 28, 54, .58));
++  --wf-glass-soft: light-dark(rgba(255, 255, 255, .42), rgba(22, 34, 64, .42));
++  --wf-glass-strong: light-dark(rgba(255, 255, 255, .86), rgba(14, 24, 48, .86));
++  --wf-glass-border: light-dark(rgba(255, 255, 255, .72), rgba(190, 210, 255, .20));
++  --wf-glass-edge: light-dark(rgba(79, 70, 229, .16), rgba(139, 92, 246, .24));
++  --wf-glass-highlight: inset 0 1px 0 light-dark(rgba(255, 255, 255, .90), rgba(255, 255, 255, .14));
++  --wf-glass-highlight-soft: inset 0 1px 0 light-dark(rgba(255, 255, 255, .65), rgba(255, 255, 255, .08));
++  --wf-glass-shadow: 0 10px 32px light-dark(rgba(55, 48, 163, .16), rgba(0, 0, 0, .42)), 0 1px 2px light-dark(rgba(30, 41, 59, .12), rgba(0, 0, 0, .35));
++  --wf-glass-blur: blur(24px) saturate(180%);
++  --wf-glass-blur-soft: blur(18px) saturate(165%);
++}
++
++body {
++  background:
++    radial-gradient(60% 80% at 12% 0%, light-dark(rgba(129, 140, 248, .34), rgba(91, 91, 246, .24)) 0%, transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, light-dark(rgba(34, 211, 238, .26), rgba(34, 211, 238, .18)) 0%, transparent 62%),
++    radial-gradient(50% 70% at 50% 100%, light-dark(rgba(244, 114, 182, .16), rgba(139, 92, 246, .16)) 0%, transparent 70%),
++    var(--wf-bg) !important;
++}
++
++#navigator-toolbox {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .55), rgba(255, 255, 255, .05)), transparent 75%),
++    var(--wf-glass) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur) !important;
++  backdrop-filter: var(--wf-glass-blur) !important;
++  border-bottom: 1px solid var(--wf-glass-border) !important;
++  box-shadow: var(--wf-glass-highlight-soft), var(--wf-glass-shadow) !important;
++}
++
++#TabsToolbar,
++#nav-bar,
++#PersonalToolbar,
++#toolbar-menubar {
++  background: transparent !important;
++}
++
++.tabbrowser-tab > .tab-stack > .tab-background {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .48), rgba(255, 255, 255, .07)), transparent 58%) !important;
++  border: 1px solid transparent !important;
++  box-shadow: var(--wf-glass-highlight-soft) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++.tabbrowser-tab:hover:not([selected]) > .tab-stack > .tab-background {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .55), rgba(255, 255, 255, .10)), transparent 62%),
++    var(--wf-glass-soft) !important;
++  border-color: var(--wf-glass-border) !important;
++}
++
++.tabbrowser-tab[selected] > .tab-stack > .tab-background {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .76), rgba(255, 255, 255, .14)), transparent 54%),
++    linear-gradient(135deg,
++      color-mix(in srgb, var(--wf-accent) 26%, var(--wf-glass-strong)),
++      var(--wf-glass-strong) 62%,
++      color-mix(in srgb, var(--wf-accent-2) 16%, var(--wf-glass-strong))
++    ) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  border-top-color: light-dark(rgba(255, 255, 255, .95), rgba(220, 230, 255, .28)) !important;
++  box-shadow: var(--wf-glass-highlight), 0 6px 20px var(--wf-glow), 0 1px 2px light-dark(rgba(30, 41, 59, .12), rgba(0, 0, 0, .35)) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur) !important;
++  backdrop-filter: var(--wf-glass-blur) !important;
++}
++
++#tabs-newtab-button,
++#vertical-tabs-newtab-button {
++  background: var(--wf-glass-soft) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  box-shadow: var(--wf-glass-highlight-soft) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++#tabs-newtab-button:hover,
++#vertical-tabs-newtab-button:hover {
++  background: color-mix(in srgb, var(--wf-accent) 22%, var(--wf-glass)) !important;
++}
++
++.urlbar-background,
++#urlbar-background {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .65), rgba(255, 255, 255, .09)), transparent 52%),
++    var(--wf-glass-strong) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  border-radius: 15px !important;
++  box-shadow: var(--wf-glass-highlight-soft), 0 4px 16px light-dark(rgba(55, 48, 163, .12), rgba(0, 0, 0, .32)) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur) !important;
++  backdrop-filter: var(--wf-glass-blur) !important;
++}
++
++#urlbar[focused] > .urlbar-background,
++#urlbar[focused] > #urlbar-background,
++#urlbar:focus-within > .urlbar-background,
++#urlbar:focus-within > #urlbar-background {
++  border-color: color-mix(in srgb, var(--wf-accent) 72%, white) !important;
++  box-shadow: var(--wf-glass-highlight), 0 0 0 3px color-mix(in srgb, var(--wf-accent) 24%, transparent), 0 10px 28px var(--wf-glow) !important;
++}
++
++#urlbar-results,
++.urlbarView {
++  background: var(--wf-glass-strong) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur) !important;
++  backdrop-filter: var(--wf-glass-blur) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  border-radius: 16px !important;
++  box-shadow: var(--wf-glass-highlight-soft), var(--wf-glass-shadow) !important;
++}
++
++toolbarbutton.toolbarbutton-1,
++#back-button,
++#forward-button,
++#stop-reload-button,
++#sidebar-button,
++#PanelUI-menu-button {
++  border: 1px solid transparent !important;
++  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease !important;
++}
++
++toolbarbutton.toolbarbutton-1:hover:not([disabled]),
++#back-button:hover:not([disabled]),
++#forward-button:hover:not([disabled]),
++#stop-reload-button:hover:not([disabled]),
++#sidebar-button:hover:not([disabled]),
++#PanelUI-menu-button:hover:not([disabled]) {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .60), rgba(255, 255, 255, .12)), transparent 60%),
++    var(--wf-glass-soft) !important;
++  border-color: var(--wf-glass-border) !important;
++  box-shadow: var(--wf-glass-highlight-soft) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++#sidebar-container,
++#sidebar-box {
++  background:
++    linear-gradient(to bottom, light-dark(rgba(255, 255, 255, .62), rgba(255, 255, 255, .08)), transparent 38%),
++    var(--wf-glass) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur) !important;
++  backdrop-filter: var(--wf-glass-blur) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  border-radius: 18px !important;
++  box-shadow: var(--wf-glass-highlight), var(--wf-glass-shadow) !important;
++}
++
++sidebar-main {
++  background: transparent !important;
++}
++
++#sidebar-header {
++  background: var(--wf-glass-soft) !important;
++  border-bottom: 1px solid var(--wf-glass-border) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++#PersonalToolbar {
++  background: var(--wf-glass-soft) !important;
++  border-top: 1px solid var(--wf-glass-border) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++.bookmark-item {
++  background: transparent !important;
++  border: 1px solid transparent !important;
++  box-shadow: none !important;
++}
++
++.bookmark-item:hover {
++  background: var(--wf-glass-soft) !important;
++  border-color: var(--wf-glass-border) !important;
++  box-shadow: var(--wf-glass-highlight-soft) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++.titlebar-button {
++  background: var(--wf-glass-soft) !important;
++  border: 1px solid var(--wf-glass-border) !important;
++  box-shadow: var(--wf-glass-highlight-soft) !important;
++  -webkit-backdrop-filter: var(--wf-glass-blur-soft) !important;
++  backdrop-filter: var(--wf-glass-blur-soft) !important;
++}
++
++.titlebar-button:hover {
++  background: color-mix(in srgb, var(--wf-accent) 28%, var(--wf-glass)) !important;
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  #navigator-toolbox,
++  .urlbar-background,
++  #urlbar-background,
++  .tabbrowser-tab[selected] > .tab-stack > .tab-background,
++  #sidebar-container,
++  #sidebar-box,
++  #urlbar-results {
++    -webkit-backdrop-filter: none !important;
++    backdrop-filter: none !important;
++    background: var(--wf-surface) !important;
 +    box-shadow: none !important;
 +  }
 +}
