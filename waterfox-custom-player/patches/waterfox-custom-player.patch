@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 01/10] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 01/11] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 02/10] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 02/11] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 03/10] Add UC/ReVanced-style source-level custom video player
+Subject: [PATCH 03/11] Add UC/ReVanced-style source-level custom video player
  UI for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 04/10] Split custom player prefs: enable UC UI by default,
+Subject: [PATCH 04/11] Split custom player prefs: enable UC UI by default,
  keep Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 05/10] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 05/11] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 06/10] Skip custom player overlay on common site-owned player
+Subject: [PATCH 06/11] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7909,7 +7909,7 @@ index bdb831442f..63954bdcad 100644
 From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:02:09 +0000
-Subject: [PATCH 07/10] Add Waterfox Aurora browser chrome redesign
+Subject: [PATCH 07/11] Add Waterfox Aurora browser chrome redesign
 
 ---
  browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
@@ -8189,7 +8189,7 @@ index 12d5982b12..cdbd168d58 100644
 From 2c4cbf8655d54ea98c4bff957ad9a3b22bbc55ed Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:43:18 +0000
-Subject: [PATCH 08/10] Add iOS-style glass UI layer
+Subject: [PATCH 08/11] Add iOS-style glass UI layer
 
 ---
  browser/themes/shared/browser-shared.css | 210 +++++++++++++++++++++++
@@ -8420,7 +8420,7 @@ index cdbd168d58..a915a18458 100644
 From e867f7f03ca5f79958d615223b5e35c19232dd46 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:51:47 +0000
-Subject: [PATCH 09/10] Exclude site player containers like Pornhub from custom
+Subject: [PATCH 09/11] Exclude site player containers like Pornhub from custom
  overlay
 
 ---
@@ -8469,7 +8469,7 @@ index 63954bdcad..0d76926d9b 100644
 From 312000c673904ab7b0800a2dbc4f7a8096d27c83 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 11:02:14 +0000
-Subject: [PATCH 10/10] Override site video controls with Waterfox custom
+Subject: [PATCH 10/11] Override site video controls with Waterfox custom
  player on every video
 
 ---
@@ -8777,6 +8777,64 @@ index 0d76926d9b..914c13d87e 100644
      for (const [target, type, fn, opts] of this._listeners) {
        try { target.removeEventListener(type, fn, opts); } catch (_) {}
      }
+-- 
+2.43.0
+
+
+From f72c3c323fd1a5fad5c8037d3a12ad42edbaa9ab Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 11:55:21 +0000
+Subject: [PATCH 11/11] Fix hovered player button background shorthand
+ resetting icon repeat
+
+---
+ toolkit/themes/shared/media/waterfox-player.css | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/toolkit/themes/shared/media/waterfox-player.css b/toolkit/themes/shared/media/waterfox-player.css
+index 300007aa3e..6c810f791a 100644
+--- a/toolkit/themes/shared/media/waterfox-player.css
++++ b/toolkit/themes/shared/media/waterfox-player.css
+@@ -133,16 +133,19 @@
+ .wfx-round {
+   border: 0;
+   border-radius: 50%;
+-  background: var(--wfx-control-bg);
++  background-color: var(--wfx-control-bg);
+   color: var(--wfx-text);
+   cursor: pointer;
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+   box-shadow: var(--wfx-button-shadow);
+-  transition: transform 120ms ease, background 120ms ease;
++  transition: background-color 120ms ease, box-shadow 120ms ease;
++}
++.wfx-round:hover {
++  background-color: var(--wfx-control-hover);
++  box-shadow: var(--wfx-button-shadow), 0 0 0 1px var(--wfx-border);
+ }
+-.wfx-round:hover { transform: scale(1.06); background: var(--wfx-control-hover); }
+ .wfx-big-play {
+   width: 64px;
+   height: 64px;
+@@ -211,7 +214,7 @@
+   background: var(--wfx-accent);
+   box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+ }
+-.wfx-seek:hover::-moz-range-thumb { transform: scale(1.12); }
++.wfx-seek:hover::-moz-range-thumb { box-shadow: 0 0 0 2px color-mix(in srgb, var(--wfx-accent) 35%, transparent); }
+ 
+ .wfx-row {
+   display: flex;
+@@ -244,6 +247,7 @@
+   fill: var(--wfx-icon-fill);
+ }
+ .wfx-icon:hover, .wfx-text-btn:hover { background-color: var(--wfx-hover-bg); }
++.wfx-icon:hover { box-shadow: inset 0 0 0 1px var(--wfx-border); }
+ .wfx-small-play {
+   background-image: url(chrome://global/skin/media/pause-fill.svg);
+ }
 -- 
 2.43.0
 
