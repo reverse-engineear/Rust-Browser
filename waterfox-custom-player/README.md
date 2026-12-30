@@ -96,6 +96,8 @@ overlay copy.
   module and playback succeeds.
 - YouTube/site-owned player pages skip the custom overlay so native site
   controls do not overlap; normal `<video>` pages still use the custom UI.
+  Verified against a real YouTube video page and the local YouTube-style
+  fixture.
 - Custom player icons use `context-fill` with theme-aware CSS variables for
   light/dark and high-contrast modes.
 - Browser UI defaults keep the standard top tab strip while exposing the

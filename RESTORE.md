@@ -6,6 +6,8 @@ Mounted locally with rclone at `/home/user/terabox`.
 
 - `Waterfox/153.9.0esr/waterfox-153.9.0esr-linux-x86_64-build.tar.gz`
   - Built Waterfox runtime from `obj-Linux-x86_64/dist/bin` with symlinks dereferenced, test binaries excluded.
+- `Waterfox/153.9.0esr/waterfox-153.9.0esr.en-US.linux-x86_64.tar.xz`
+  - Official `mach package` Linux archive.
 - `Waterfox/153.9.0esr/waterfox-custom-player-source.tar.gz`
   - Full `/home/user/waterfox` source tree including `.git` and the applied `waterfox-custom-player` branch, excluding `obj-Linux-x86_64`.
 - `Waterfox/153.9.0esr/browser-data/waterfox-profile.tar.gz`

@@ -132,7 +132,9 @@ this.VideoControlsWidget = class {
     try {
       const host = video.ownerDocument?.location?.hostname || "";
       if (
-        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host)
+        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|twitch\.tv|dailymotion\.com|netflix\.com|x\.com|twitter\.com|facebook\.com|reddit\.com|tiktok\.com|instagram\.com)$/i.test(
+          host
+        )
       ) {
         return true;
       }
@@ -140,7 +142,27 @@ this.VideoControlsWidget = class {
     if (video.classList && video.classList.contains("html5-main-video")) {
       return true;
     }
-    return !!(video.closest && video.closest(".html5-video-player"));
+    if (!video.closest) {
+      return false;
+    }
+    return !!video.closest(
+      [
+        ".html5-video-player",
+        ".video-js",
+        ".plyr",
+        ".jwplayer",
+        ".shaka-video-container",
+        ".vp-video-wrapper",
+        ".dmp_Player",
+        ".watch-video",
+        '[data-uia="video-canvas"]',
+        '[data-a-target="video-player"]',
+        '[data-testid="videoComponent"]',
+        '[data-testid="video-player"]',
+        "shreddit-player",
+        "media-player",
+      ].join(",")
+    );
   }
 
   static isPictureInPictureVideo(someVideo) {

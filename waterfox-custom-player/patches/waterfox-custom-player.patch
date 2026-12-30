@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/5] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 1/6] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/5] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 2/6] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 3/5] Add UC/ReVanced-style source-level custom video player UI
+Subject: [PATCH 3/6] Add UC/ReVanced-style source-level custom video player UI
  for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 4/5] Split custom player prefs: enable UC UI by default, keep
+Subject: [PATCH 4/6] Split custom player prefs: enable UC UI by default, keep
  Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 5/5] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 5/6] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7844,6 +7844,64 @@ index 6de3d38788..f365adee7f 100644
  pref("sidebar.autoHide", false);
  pref("sidebar.main.defaultTools", "aichat,syncedtabs,history,bookmarks,opentabs,feeds");
  pref("sidebar.newTool.migration.feeds", "{}");
+-- 
+2.43.0
+
+
+From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 08:34:38 +0000
+Subject: [PATCH 6/6] Skip custom player overlay on common site-owned player
+ containers
+
+---
+ toolkit/content/widgets/videocontrols.js | 26 ++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index bdb831442f..63954bdcad 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -132,7 +132,9 @@ this.VideoControlsWidget = class {
+     try {
+       const host = video.ownerDocument?.location?.hostname || "";
+       if (
+-        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host)
++        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|twitch\.tv|dailymotion\.com|netflix\.com|x\.com|twitter\.com|facebook\.com|reddit\.com|tiktok\.com|instagram\.com)$/i.test(
++          host
++        )
+       ) {
+         return true;
+       }
+@@ -140,7 +142,27 @@ this.VideoControlsWidget = class {
+     if (video.classList && video.classList.contains("html5-main-video")) {
+       return true;
+     }
+-    return !!(video.closest && video.closest(".html5-video-player"));
++    if (!video.closest) {
++      return false;
++    }
++    return !!video.closest(
++      [
++        ".html5-video-player",
++        ".video-js",
++        ".plyr",
++        ".jwplayer",
++        ".shaka-video-container",
++        ".vp-video-wrapper",
++        ".dmp_Player",
++        ".watch-video",
++        '[data-uia="video-canvas"]',
++        '[data-a-target="video-player"]',
++        '[data-testid="videoComponent"]',
++        '[data-testid="video-player"]',
++        "shreddit-player",
++        "media-player",
++      ].join(",")
++    );
+   }
+ 
+   static isPictureInPictureVideo(someVideo) {
 -- 
 2.43.0
 
