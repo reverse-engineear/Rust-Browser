@@ -132,7 +132,7 @@ this.VideoControlsWidget = class {
     try {
       const host = video.ownerDocument?.location?.hostname || "";
       if (
-        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|twitch\.tv|dailymotion\.com|netflix\.com|x\.com|twitter\.com|facebook\.com|reddit\.com|tiktok\.com|instagram\.com)$/i.test(
+        /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|twitch\.tv|dailymotion\.com|netflix\.com|x\.com|twitter\.com|facebook\.com|reddit\.com|tiktok\.com|instagram\.com|pornhub\.com|xvideos\.com|xnxx\.com|xhamster\.com|redtube\.com|youporn\.com|spankbang\.com|eporner\.com|beeg\.com|tnaflix\.com|brazzers\.com)$/i.test(
           host
         )
       ) {
@@ -155,6 +155,21 @@ this.VideoControlsWidget = class {
         ".vp-video-wrapper",
         ".dmp_Player",
         ".watch-video",
+        ".playerFlvContainer",
+        ".video-element-wrapper-js",
+        ".mgp_videoWrapper",
+        ".mainPlayerDiv",
+        ".video-wrapper",
+        ".videoWrapper",
+        ".video-player",
+        ".video-player-wrapper",
+        ".player-container",
+        ".player-wrapper",
+        ".playerWrapper",
+        ".mejs__container",
+        ".flowplayer",
+        ".clappr-player",
+        '[id^="playerDiv_"]',
         '[data-uia="video-canvas"]',
         '[data-a-target="video-player"]',
         '[data-testid="videoComponent"]',
