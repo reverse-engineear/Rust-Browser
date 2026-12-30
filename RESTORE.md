@@ -41,3 +41,26 @@ export PATH=$HOME/.cargo/bin:$PATH
 ```
 
 Note: building directly on an rclone FUSE mount is much slower than a local SSD and would need a large local VFS cache, so the mount is used as durable storage while compilation runs in a local build cache.
+
+## New VPS / reconnect TeraBox
+
+After logging in to `https://www.terabox.com` in Chrome:
+
+```bash
+bash scripts/terabox-login.sh
+```
+
+The script installs `rclone-extra` if needed, extracts the TeraBox `ndus` cookie from Chrome on `127.0.0.1:9222`, configures the `terabox:` remote, tests it, and mounts it at `~/terabox`.
+
+Or pass the cookie value directly:
+
+```bash
+bash scripts/terabox-login.sh '<ndus-cookie-value>'
+```
+
+A backup of the current rclone config and cookie JSON is stored at:
+
+`Waterfox/credentials/rclone.conf`
+`Waterfox/credentials/terabox-cookies.json`
+
+These files contain account credentials; do not commit them to GitHub.
