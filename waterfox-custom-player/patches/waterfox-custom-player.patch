@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/9] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 01/10] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/9] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 02/10] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,8 +6662,8 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 3/9] Add UC/ReVanced-style source-level custom video player UI
- for Waterfox
+Subject: [PATCH 03/10] Add UC/ReVanced-style source-level custom video player
+ UI for Waterfox
 
 ---
  docs/custom-player-engine.md                  |  25 +-
@@ -7379,8 +7379,8 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 4/9] Split custom player prefs: enable UC UI by default, keep
- Rust engine opt-in
+Subject: [PATCH 04/10] Split custom player prefs: enable UC UI by default,
+ keep Rust engine opt-in
 
 ---
  docs/custom-player-engine.md             | 10 +++++++---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 5/9] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 05/10] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 6/9] Skip custom player overlay on common site-owned player
+Subject: [PATCH 06/10] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7909,7 +7909,7 @@ index bdb831442f..63954bdcad 100644
 From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:02:09 +0000
-Subject: [PATCH 7/9] Add Waterfox Aurora browser chrome redesign
+Subject: [PATCH 07/10] Add Waterfox Aurora browser chrome redesign
 
 ---
  browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
@@ -8189,7 +8189,7 @@ index 12d5982b12..cdbd168d58 100644
 From 2c4cbf8655d54ea98c4bff957ad9a3b22bbc55ed Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:43:18 +0000
-Subject: [PATCH 8/9] Add iOS-style glass UI layer
+Subject: [PATCH 08/10] Add iOS-style glass UI layer
 
 ---
  browser/themes/shared/browser-shared.css | 210 +++++++++++++++++++++++
@@ -8420,7 +8420,7 @@ index cdbd168d58..a915a18458 100644
 From e867f7f03ca5f79958d615223b5e35c19232dd46 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:51:47 +0000
-Subject: [PATCH 9/9] Exclude site player containers like Pornhub from custom
+Subject: [PATCH 09/10] Exclude site player containers like Pornhub from custom
  overlay
 
 ---
@@ -8462,6 +8462,321 @@ index 63954bdcad..0d76926d9b 100644
          '[data-uia="video-canvas"]',
          '[data-a-target="video-player"]',
          '[data-testid="videoComponent"]',
+-- 
+2.43.0
+
+
+From 312000c673904ab7b0800a2dbc4f7a8096d27c83 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 11:02:14 +0000
+Subject: [PATCH 10/10] Override site video controls with Waterfox custom
+ player on every video
+
+---
+ toolkit/content/widgets/videocontrols.js | 256 ++++++++++++++++++++++-
+ 1 file changed, 250 insertions(+), 6 deletions(-)
+
+diff --git a/toolkit/content/widgets/videocontrols.js b/toolkit/content/widgets/videocontrols.js
+index 0d76926d9b..914c13d87e 100644
+--- a/toolkit/content/widgets/videocontrols.js
++++ b/toolkit/content/widgets/videocontrols.js
+@@ -49,14 +49,20 @@ this.VideoControlsWidget = class {
+     let pageURI = this.document.documentURI;
+     const video = this.element.localName == "video" ? this.element : null;
+     const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
++    const previewVideo =
++      video &&
++      (video.classList.contains("gifVideo") ||
++        video.classList.contains("js-gifVideo") ||
++        (video.closest && video.closest(".js-gifVideoBlock")));
+     if (
+       video &&
+       this.prefs["media.waterfox.custom-player.ui.enabled"] &&
+-      !siteOwned
++      !previewVideo
+     ) {
+-      // Engine/browser-level custom player UI: shown for every <video>
+-      // regardless of the page's `controls` attribute (no extension bridge),
+-      // except sites such as YouTube that draw their own player controls.
++      // Engine/browser-level custom player UI: shown for every video
++      // regardless of the page's `controls` attribute. Site-owned control
++      // layers are hidden by WaterfoxCustomPlayerImplWidget so the browser
++      // player is the single visible control surface.
+       newImpl = WaterfoxCustomPlayerImplWidget;
+     } else if (siteOwned) {
+       // Let the site control its own player UI instead of drawing a second
+@@ -3144,12 +3150,167 @@ this.WaterfoxCustomPlayerImplWidget = class {
+ 
+     this._on(this.root, "mousemove", () => this._showControls());
+     this._on(this.root, "pointerdown", () => this._showControls());
++    for (const type of [
++      "click",
++      "dblclick",
++      "pointerdown",
++      "pointerup",
++      "mousedown",
++      "mouseup",
++      "touchstart",
++      "touchend",
++    ]) {
++      this._on(this.root, type, e => e.stopPropagation());
++    }
+     this._on(this.root, "mouseleave", () => this._scheduleHide());
+     this._on(this.video, "play", () => this._scheduleHide());
+     this._on(this.video, "pause", () => { this._cancelHide(); this._showControls(); });
++    this._setupSiteControlOverride();
+     this._sync();
+   }
+ 
++  _setupSiteControlOverride(attempt = 0) {
++    if (this._sitePlayerRoot) {
++      return;
++    }
++    const rootSelectors = [
++      ".html5-video-player",
++      ".video-js",
++      ".plyr",
++      ".jwplayer",
++      ".shaka-video-container",
++      ".vp-video-wrapper",
++      ".dmp_Player",
++      ".watch-video",
++      ".playerFlvContainer",
++      ".video-element-wrapper-js",
++      ".mgp_videoWrapper",
++      ".mainPlayerDiv",
++      ".video-wrapper",
++      ".videoWrapper",
++      ".video-player",
++      ".video-player-wrapper",
++      ".player-container",
++      ".player-wrapper",
++      ".playerWrapper",
++      ".mejs__container",
++      ".flowplayer",
++      ".clappr-player",
++      "shreddit-player",
++      "media-player",
++    ].join(",");
++    if (!this.video.closest) {
++      return;
++    }
++    let siteRoot = null;
++    try {
++      siteRoot = this.video.closest(rootSelectors);
++      if (this.video.closest(".mgp_videoWrapper")) {
++        siteRoot =
++          this.video.closest(".playerFlvContainer") ||
++          this.video.closest("#player") ||
++          siteRoot;
++      }
++    } catch (_) {
++      siteRoot = null;
++    }
++    if (
++      !siteRoot ||
++      siteRoot === this.document.documentElement ||
++      siteRoot === this.document.body
++    ) {
++      if (attempt < 40 && !this._siteSetupRetry) {
++        this._siteSetupRetry = this.window.setTimeout(() => {
++          this._siteSetupRetry = null;
++          this._setupSiteControlOverride(attempt + 1);
++        }, 250);
++      }
++      return;
++    }
++    this._sitePlayerRoot = siteRoot;
++    this._hiddenSiteEls = new Map();
++    this._siteProtectedPath = new Set();
++    let node = this.video;
++    while (node && node !== siteRoot) {
++      this._siteProtectedPath.add(node);
++      node = node.parentElement;
++    }
++
++    const triggerSelectors = [
++      ".ytp-large-play-button",
++      ".mgp_bigPlay",
++      ".mgp_btn-playback",
++      ".vjs-big-play-button",
++      ".plyr__control--overlaid",
++      ".jw-display-icon-display",
++      ".jw-icon-playback",
++      ".dmp_BtnPlay",
++      ".vp-play-button",
++      ".mejs__play button",
++      ".mejs__play",
++      ".play-button",
++      ".bigPlay",
++      "button[aria-label*='Play' i]",
++      "button[title*='Play' i]",
++    ].join(",");
++    try {
++      this._sitePlayTrigger = siteRoot.querySelector(triggerSelectors);
++    } catch (_) {
++      this._sitePlayTrigger = null;
++    }
++
++    this._hideSiteOverlays();
++    const MutationObserverCtor = this.window.MutationObserver;
++    if (MutationObserverCtor) {
++      this._siteObserver = new MutationObserverCtor(() => {
++        if (this._siteHideTimer) {
++          return;
++        }
++        this._siteHideTimer = this.window.setTimeout(() => {
++          this._siteHideTimer = null;
++          this._hideSiteOverlays();
++        }, 50);
++      });
++      this._siteObserver.observe(siteRoot, {
++        childList: true,
++        subtree: true,
++      });
++    }
++  }
++
++  _hideSiteOverlays() {
++    const root = this._sitePlayerRoot;
++    if (!root || !this.video || !this._hiddenSiteEls) {
++      return;
++    }
++    for (const el of root.querySelectorAll("*")) {
++      if (
++        el === this.video ||
++        el.tagName === "VIDEO" ||
++        (el.querySelector && el.querySelector("video")) ||
++        this._siteProtectedPath.has(el) ||
++        el.contains(this.video)
++      ) {
++        continue;
++      }
++      try {
++        if (!this._hiddenSiteEls.has(el)) {
++          this._hiddenSiteEls.set(el, {
++            display: el.style.getPropertyValue("display"),
++            displayPriority: el.style.getPropertyPriority("display"),
++            visibility: el.style.getPropertyValue("visibility"),
++            visibilityPriority: el.style.getPropertyPriority("visibility"),
++            pointerEvents: el.style.getPropertyValue("pointer-events"),
++            pointerPriority: el.style.getPropertyPriority("pointer-events"),
++          });
++        }
++        el.style.setProperty("display", "none", "important");
++        el.style.setProperty("visibility", "hidden", "important");
++        el.style.setProperty("pointer-events", "none", "important");
++      } catch (_) {}
++    }
++  }
++
+   _fmt(sec) {
+     if (!Number.isFinite(sec) || sec < 0) return "0:00";
+     const total = Math.floor(sec);
+@@ -3215,11 +3376,52 @@ this.WaterfoxCustomPlayerImplWidget = class {
+     this.fullscreen.setAttribute("aria-label", this.fullscreen.title);
+   }
+ 
++  _triggerSitePlayback() {
++    const root = this._sitePlayerRoot;
++    try {
++      const win = this.window.wrappedJSObject || this.window;
++      if (
++        root &&
++        root.id &&
++        win.MGP &&
++        win.MGP.players &&
++        win.MGP.players[root.id] &&
++        typeof win.MGP.players[root.id].play === "function"
++      ) {
++        const player = win.MGP.players[root.id];
++        if (typeof player.mute === "function") {
++          player.mute();
++        }
++        player.play();
++        return true;
++      }
++    } catch (_) {}
++    if (this._sitePlayTrigger) {
++      try {
++        this._sitePlayTrigger.click();
++        return true;
++      } catch (_) {}
++    }
++    return false;
++  }
++
+   _togglePlay() {
+     if (this.video.paused || this.video.ended) {
+       this._showControls();
+-      const p = this.video.play();
+-      if (p && p.catch) p.catch(() => {});
++      if (this.video.readyState === 0 || !this.video.currentSrc) {
++        this._triggerSitePlayback();
++      }
++      const start = () => {
++        try {
++          const p = this.video.play();
++          if (p && p.catch) p.catch(() => {});
++        } catch (_) {}
++      };
++      start();
++      if (this.video.readyState === 0 || !this.video.currentSrc) {
++        this.window.setTimeout(start, 300);
++        this.window.setTimeout(start, 900);
++      }
+     } else {
+       this.video.pause();
+     }
+@@ -3300,6 +3502,48 @@ this.WaterfoxCustomPlayerImplWidget = class {
+     this._cancelHide();
+     if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
+     this._toastTimer = null;
++    if (this._siteHideTimer) {
++      this.window.clearTimeout(this._siteHideTimer);
++      this._siteHideTimer = null;
++    }
++    if (this._siteSetupRetry) {
++      this.window.clearTimeout(this._siteSetupRetry);
++      this._siteSetupRetry = null;
++    }
++    if (this._siteObserver) {
++      this._siteObserver.disconnect();
++      this._siteObserver = null;
++    }
++    if (this._siteControlStyle) {
++      this._siteControlStyle.remove();
++      this._siteControlStyle = null;
++    }
++    if (this._hiddenSiteEls) {
++      for (const [el, saved] of this._hiddenSiteEls) {
++        try {
++          if (!el.isConnected) {
++            continue;
++          }
++          const restore = (prop, value, priority) => {
++            if (value) {
++              el.style.setProperty(prop, value, priority || "");
++            } else {
++              el.style.removeProperty(prop);
++            }
++          };
++          restore("display", saved.display, saved.displayPriority);
++          restore("visibility", saved.visibility, saved.visibilityPriority);
++          restore(
++            "pointer-events",
++            saved.pointerEvents,
++            saved.pointerPriority
++          );
++        } catch (_) {}
++      }
++      this._hiddenSiteEls.clear();
++    }
++    this._sitePlayerRoot = null;
++    this._sitePlayTrigger = null;
+     for (const [target, type, fn, opts] of this._listeners) {
+       try { target.removeEventListener(type, fn, opts); } catch (_) {}
+     }
 -- 
 2.43.0
 

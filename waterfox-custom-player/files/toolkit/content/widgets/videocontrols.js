@@ -49,14 +49,20 @@ this.VideoControlsWidget = class {
     let pageURI = this.document.documentURI;
     const video = this.element.localName == "video" ? this.element : null;
     const siteOwned = video && VideoControlsWidget.isSiteOwnedPlayerVideo(video);
+    const previewVideo =
+      video &&
+      (video.classList.contains("gifVideo") ||
+        video.classList.contains("js-gifVideo") ||
+        (video.closest && video.closest(".js-gifVideoBlock")));
     if (
       video &&
       this.prefs["media.waterfox.custom-player.ui.enabled"] &&
-      !siteOwned
+      !previewVideo
     ) {
-      // Engine/browser-level custom player UI: shown for every <video>
-      // regardless of the page's `controls` attribute (no extension bridge),
-      // except sites such as YouTube that draw their own player controls.
+      // Engine/browser-level custom player UI: shown for every video
+      // regardless of the page's `controls` attribute. Site-owned control
+      // layers are hidden by WaterfoxCustomPlayerImplWidget so the browser
+      // player is the single visible control surface.
       newImpl = WaterfoxCustomPlayerImplWidget;
     } else if (siteOwned) {
       // Let the site control its own player UI instead of drawing a second
@@ -3144,10 +3150,165 @@ this.WaterfoxCustomPlayerImplWidget = class {
 
     this._on(this.root, "mousemove", () => this._showControls());
     this._on(this.root, "pointerdown", () => this._showControls());
+    for (const type of [
+      "click",
+      "dblclick",
+      "pointerdown",
+      "pointerup",
+      "mousedown",
+      "mouseup",
+      "touchstart",
+      "touchend",
+    ]) {
+      this._on(this.root, type, e => e.stopPropagation());
+    }
     this._on(this.root, "mouseleave", () => this._scheduleHide());
     this._on(this.video, "play", () => this._scheduleHide());
     this._on(this.video, "pause", () => { this._cancelHide(); this._showControls(); });
+    this._setupSiteControlOverride();
     this._sync();
+  }
+
+  _setupSiteControlOverride(attempt = 0) {
+    if (this._sitePlayerRoot) {
+      return;
+    }
+    const rootSelectors = [
+      ".html5-video-player",
+      ".video-js",
+      ".plyr",
+      ".jwplayer",
+      ".shaka-video-container",
+      ".vp-video-wrapper",
+      ".dmp_Player",
+      ".watch-video",
+      ".playerFlvContainer",
+      ".video-element-wrapper-js",
+      ".mgp_videoWrapper",
+      ".mainPlayerDiv",
+      ".video-wrapper",
+      ".videoWrapper",
+      ".video-player",
+      ".video-player-wrapper",
+      ".player-container",
+      ".player-wrapper",
+      ".playerWrapper",
+      ".mejs__container",
+      ".flowplayer",
+      ".clappr-player",
+      "shreddit-player",
+      "media-player",
+    ].join(",");
+    if (!this.video.closest) {
+      return;
+    }
+    let siteRoot = null;
+    try {
+      siteRoot = this.video.closest(rootSelectors);
+      if (this.video.closest(".mgp_videoWrapper")) {
+        siteRoot =
+          this.video.closest(".playerFlvContainer") ||
+          this.video.closest("#player") ||
+          siteRoot;
+      }
+    } catch (_) {
+      siteRoot = null;
+    }
+    if (
+      !siteRoot ||
+      siteRoot === this.document.documentElement ||
+      siteRoot === this.document.body
+    ) {
+      if (attempt < 40 && !this._siteSetupRetry) {
+        this._siteSetupRetry = this.window.setTimeout(() => {
+          this._siteSetupRetry = null;
+          this._setupSiteControlOverride(attempt + 1);
+        }, 250);
+      }
+      return;
+    }
+    this._sitePlayerRoot = siteRoot;
+    this._hiddenSiteEls = new Map();
+    this._siteProtectedPath = new Set();
+    let node = this.video;
+    while (node && node !== siteRoot) {
+      this._siteProtectedPath.add(node);
+      node = node.parentElement;
+    }
+
+    const triggerSelectors = [
+      ".ytp-large-play-button",
+      ".mgp_bigPlay",
+      ".mgp_btn-playback",
+      ".vjs-big-play-button",
+      ".plyr__control--overlaid",
+      ".jw-display-icon-display",
+      ".jw-icon-playback",
+      ".dmp_BtnPlay",
+      ".vp-play-button",
+      ".mejs__play button",
+      ".mejs__play",
+      ".play-button",
+      ".bigPlay",
+      "button[aria-label*='Play' i]",
+      "button[title*='Play' i]",
+    ].join(",");
+    try {
+      this._sitePlayTrigger = siteRoot.querySelector(triggerSelectors);
+    } catch (_) {
+      this._sitePlayTrigger = null;
+    }
+
+    this._hideSiteOverlays();
+    const MutationObserverCtor = this.window.MutationObserver;
+    if (MutationObserverCtor) {
+      this._siteObserver = new MutationObserverCtor(() => {
+        if (this._siteHideTimer) {
+          return;
+        }
+        this._siteHideTimer = this.window.setTimeout(() => {
+          this._siteHideTimer = null;
+          this._hideSiteOverlays();
+        }, 50);
+      });
+      this._siteObserver.observe(siteRoot, {
+        childList: true,
+        subtree: true,
+      });
+    }
+  }
+
+  _hideSiteOverlays() {
+    const root = this._sitePlayerRoot;
+    if (!root || !this.video || !this._hiddenSiteEls) {
+      return;
+    }
+    for (const el of root.querySelectorAll("*")) {
+      if (
+        el === this.video ||
+        el.tagName === "VIDEO" ||
+        (el.querySelector && el.querySelector("video")) ||
+        this._siteProtectedPath.has(el) ||
+        el.contains(this.video)
+      ) {
+        continue;
+      }
+      try {
+        if (!this._hiddenSiteEls.has(el)) {
+          this._hiddenSiteEls.set(el, {
+            display: el.style.getPropertyValue("display"),
+            displayPriority: el.style.getPropertyPriority("display"),
+            visibility: el.style.getPropertyValue("visibility"),
+            visibilityPriority: el.style.getPropertyPriority("visibility"),
+            pointerEvents: el.style.getPropertyValue("pointer-events"),
+            pointerPriority: el.style.getPropertyPriority("pointer-events"),
+          });
+        }
+        el.style.setProperty("display", "none", "important");
+        el.style.setProperty("visibility", "hidden", "important");
+        el.style.setProperty("pointer-events", "none", "important");
+      } catch (_) {}
+    }
   }
 
   _fmt(sec) {
@@ -3215,11 +3376,52 @@ this.WaterfoxCustomPlayerImplWidget = class {
     this.fullscreen.setAttribute("aria-label", this.fullscreen.title);
   }
 
+  _triggerSitePlayback() {
+    const root = this._sitePlayerRoot;
+    try {
+      const win = this.window.wrappedJSObject || this.window;
+      if (
+        root &&
+        root.id &&
+        win.MGP &&
+        win.MGP.players &&
+        win.MGP.players[root.id] &&
+        typeof win.MGP.players[root.id].play === "function"
+      ) {
+        const player = win.MGP.players[root.id];
+        if (typeof player.mute === "function") {
+          player.mute();
+        }
+        player.play();
+        return true;
+      }
+    } catch (_) {}
+    if (this._sitePlayTrigger) {
+      try {
+        this._sitePlayTrigger.click();
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   _togglePlay() {
     if (this.video.paused || this.video.ended) {
       this._showControls();
-      const p = this.video.play();
-      if (p && p.catch) p.catch(() => {});
+      if (this.video.readyState === 0 || !this.video.currentSrc) {
+        this._triggerSitePlayback();
+      }
+      const start = () => {
+        try {
+          const p = this.video.play();
+          if (p && p.catch) p.catch(() => {});
+        } catch (_) {}
+      };
+      start();
+      if (this.video.readyState === 0 || !this.video.currentSrc) {
+        this.window.setTimeout(start, 300);
+        this.window.setTimeout(start, 900);
+      }
     } else {
       this.video.pause();
     }
@@ -3300,6 +3502,48 @@ this.WaterfoxCustomPlayerImplWidget = class {
     this._cancelHide();
     if (this._toastTimer) this.window.clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    if (this._siteHideTimer) {
+      this.window.clearTimeout(this._siteHideTimer);
+      this._siteHideTimer = null;
+    }
+    if (this._siteSetupRetry) {
+      this.window.clearTimeout(this._siteSetupRetry);
+      this._siteSetupRetry = null;
+    }
+    if (this._siteObserver) {
+      this._siteObserver.disconnect();
+      this._siteObserver = null;
+    }
+    if (this._siteControlStyle) {
+      this._siteControlStyle.remove();
+      this._siteControlStyle = null;
+    }
+    if (this._hiddenSiteEls) {
+      for (const [el, saved] of this._hiddenSiteEls) {
+        try {
+          if (!el.isConnected) {
+            continue;
+          }
+          const restore = (prop, value, priority) => {
+            if (value) {
+              el.style.setProperty(prop, value, priority || "");
+            } else {
+              el.style.removeProperty(prop);
+            }
+          };
+          restore("display", saved.display, saved.displayPriority);
+          restore("visibility", saved.visibility, saved.visibilityPriority);
+          restore(
+            "pointer-events",
+            saved.pointerEvents,
+            saved.pointerPriority
+          );
+        } catch (_) {}
+      }
+      this._hiddenSiteEls.clear();
+    }
+    this._sitePlayerRoot = null;
+    this._sitePlayTrigger = null;
     for (const [target, type, fn, opts] of this._listeners) {
       try { target.removeEventListener(type, fn, opts); } catch (_) {}
     }
