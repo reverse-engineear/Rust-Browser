@@ -108,4 +108,7 @@ overlay copy.
 - Added a distinct "Waterfox Aurora" chrome theme: gradient glass toolbox,
   rounded pill tabs with accent glow, floating rounded address bar, custom
   toolbar buttons, rounded sidebar cards, and high-contrast fallbacks.
+- Extended Aurora styling to the new-tab/homepage, settings (`about:preferences`),
+  and other in-content pages (`about:addons`, downloads, info pages) with
+  matching gradient backgrounds, glass cards, rounded controls, and accent colors.
 - JS syntax of `videocontrols.js` was checked with `node --check`.

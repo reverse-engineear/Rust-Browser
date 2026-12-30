@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 01/12] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 01/13] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 02/12] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 02/13] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 03/12] Add UC/ReVanced-style source-level custom video player
+Subject: [PATCH 03/13] Add UC/ReVanced-style source-level custom video player
  UI for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 04/12] Split custom player prefs: enable UC UI by default,
+Subject: [PATCH 04/13] Split custom player prefs: enable UC UI by default,
  keep Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 05/12] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 05/13] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 06/12] Skip custom player overlay on common site-owned player
+Subject: [PATCH 06/13] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7909,7 +7909,7 @@ index bdb831442f..63954bdcad 100644
 From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:02:09 +0000
-Subject: [PATCH 07/12] Add Waterfox Aurora browser chrome redesign
+Subject: [PATCH 07/13] Add Waterfox Aurora browser chrome redesign
 
 ---
  browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
@@ -8189,7 +8189,7 @@ index 12d5982b12..cdbd168d58 100644
 From 2c4cbf8655d54ea98c4bff957ad9a3b22bbc55ed Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:43:18 +0000
-Subject: [PATCH 08/12] Add iOS-style glass UI layer
+Subject: [PATCH 08/13] Add iOS-style glass UI layer
 
 ---
  browser/themes/shared/browser-shared.css | 210 +++++++++++++++++++++++
@@ -8420,7 +8420,7 @@ index cdbd168d58..a915a18458 100644
 From e867f7f03ca5f79958d615223b5e35c19232dd46 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 09:51:47 +0000
-Subject: [PATCH 09/12] Exclude site player containers like Pornhub from custom
+Subject: [PATCH 09/13] Exclude site player containers like Pornhub from custom
  overlay
 
 ---
@@ -8469,7 +8469,7 @@ index 63954bdcad..0d76926d9b 100644
 From 312000c673904ab7b0800a2dbc4f7a8096d27c83 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 11:02:14 +0000
-Subject: [PATCH 10/12] Override site video controls with Waterfox custom
+Subject: [PATCH 10/13] Override site video controls with Waterfox custom
  player on every video
 
 ---
@@ -8784,7 +8784,7 @@ index 0d76926d9b..914c13d87e 100644
 From f72c3c323fd1a5fad5c8037d3a12ad42edbaa9ab Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 11:55:21 +0000
-Subject: [PATCH 11/12] Fix hovered player button background shorthand
+Subject: [PATCH 11/13] Fix hovered player button background shorthand
  resetting icon repeat
 
 ---
@@ -8842,7 +8842,7 @@ index 300007aa3e..6c810f791a 100644
 From b8790aef8010e7db2f0884849589885d55aeaebb Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 13:20:50 +0000
-Subject: [PATCH 12/12] Add automatic fallback to site controls when custom
+Subject: [PATCH 12/13] Add automatic fallback to site controls when custom
  player fails
 
 ---
@@ -9009,6 +9009,503 @@ index 6c810f791a..5542c30e0d 100644
  
  .wfx-hit {
    position: absolute;
+-- 
+2.43.0
+
+
+From 13f40939d4caf99cfc705a0c8f35fe952a0d1369 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 14:17:37 +0000
+Subject: [PATCH 13/13] Extend Aurora theme to newtab, preferences, and
+ in-content pages
+
+---
+ .../extensions/newtab/css/activity-stream.css | 168 ++++++++++++++++++
+ .../newtab/css/nova/activity-stream.css       | 168 ++++++++++++++++++
+ .../themes/shared/preferences/preferences.css |  70 ++++++++
+ .../shared/in-content/common-shared.css       |  42 +++++
+ 4 files changed, 448 insertions(+)
+
+diff --git a/browser/extensions/newtab/css/activity-stream.css b/browser/extensions/newtab/css/activity-stream.css
+index e56b81bc86..29db6b0575 100644
+--- a/browser/extensions/newtab/css/activity-stream.css
++++ b/browser/extensions/newtab/css/activity-stream.css
+@@ -16993,3 +16993,171 @@ hr {
+ .nova-enabled .ds-card.ds-spoc .story-footer .ds-spoc-sponsored {
+   font-size: var(--font-size-small);
+ }
++
++/* ===== Waterfox Aurora new tab / homepage theme ===== */
++:root,
++:root:not([lwt-newtab-brighttext]) {
++  --newtab-background-color: #eef2ff;
++  --newtab-background-color-secondary: rgba(255, 255, 255, .78);
++  --newtab-background-card: rgba(255, 255, 255, .62);
++  --newtab-text-primary-color: #18213a;
++  --newtab-text-secondary-color: rgba(24, 33, 58, .72);
++  --newtab-text-secondary-text: rgba(24, 33, 58, .64);
++  --newtab-text-topic-label-color: #5b5bf6;
++  --newtab-primary-action-background: #5b5bf6;
++  --newtab-primary-action-background-pocket: #0891b2;
++  --newtab-primary-element-hover-color: #4a4ae0;
++  --newtab-primary-element-active-color: #3f3fd0;
++  --newtab-element-hover-color: rgba(255, 255, 255, .78);
++  --newtab-element-active-color: rgba(235, 239, 255, .92);
++  --newtab-weather-background-color: rgba(255, 255, 255, .68);
++  --newtab-button-static-background: rgba(255, 255, 255, .55);
++  --newtab-button-static-hover-background: rgba(255, 255, 255, .82);
++  --newtab-button-static-active-background: rgba(231, 236, 255, .95);
++  --newtab-overlay-color: rgba(238, 242, 255, .82);
++  --newtab-card-placeholder-background-color: rgba(91, 91, 246, .14);
++  --newtab-section-card-box-shadow-color: rgba(55, 48, 163, .18);
++  --newtab-contextual-text-primary-color: #18213a;
++  --newtab-contextual-text-secondary-color: rgba(24, 33, 58, .72);
++  --wf-newtab-glass-border: rgba(255, 255, 255, .78);
++  --wf-newtab-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .9);
++  --wf-newtab-shadow: 0 10px 28px rgba(55, 48, 163, .16);
++}
++
++:root[lwt-newtab-brighttext] {
++  --newtab-background-color: #070b17;
++  --newtab-background-color-secondary: rgba(18, 28, 54, .74);
++  --newtab-background-card: rgba(19, 28, 51, .64);
++  --newtab-text-primary-color: #eef3ff;
++  --newtab-text-secondary-color: rgba(238, 243, 255, .74);
++  --newtab-text-secondary-text: rgba(238, 243, 255, .66);
++  --newtab-text-topic-label-color: #b8a7ff;
++  --newtab-primary-action-background: #8b5cf6;
++  --newtab-primary-action-background-pocket: #22d3ee;
++  --newtab-primary-element-text-color: #fff;
++  --newtab-element-hover-color: rgba(30, 44, 78, .78);
++  --newtab-element-active-color: rgba(39, 56, 96, .92);
++  --newtab-weather-background-color: rgba(18, 28, 54, .68);
++  --newtab-button-static-background: rgba(24, 36, 64, .65);
++  --newtab-button-static-hover-background: rgba(40, 58, 96, .82);
++  --newtab-button-static-active-background: rgba(50, 70, 112, .95);
++  --newtab-overlay-color: rgba(7, 11, 23, .82);
++  --newtab-card-placeholder-background-color: rgba(139, 92, 246, .22);
++  --newtab-section-card-box-shadow-color: rgba(0, 0, 0, .68);
++  --newtab-contextual-text-primary-color: #eef3ff;
++  --newtab-contextual-text-secondary-color: rgba(238, 243, 255, .74);
++  --wf-newtab-glass-border: rgba(190, 210, 255, .20);
++  --wf-newtab-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .14);
++  --wf-newtab-shadow: 0 12px 30px rgba(0, 0, 0, .55);
++}
++
++body {
++  background-color: var(--newtab-background-color) !important;
++  background-image:
++    radial-gradient(60% 80% at 12% 0%, rgba(129, 140, 248, .36), transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, rgba(34, 211, 238, .26), transparent 62%),
++    radial-gradient(50% 70% at 50% 100%, rgba(244, 114, 182, .15), transparent 70%),
++    linear-gradient(135deg, #eef2ff 0%, #f8f6ff 52%, #e8f8ff 100%) !important;
++  background-attachment: fixed !important;
++  background-size: cover !important;
++}
++
++:root[lwt-newtab-brighttext] body {
++  background-image:
++    radial-gradient(60% 80% at 12% 0%, rgba(91, 91, 246, .28), transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, rgba(34, 211, 238, .20), transparent 62%),
++    radial-gradient(50% 70% at 50% 100%, rgba(139, 92, 246, .20), transparent 70%),
++    linear-gradient(135deg, #070b17 0%, #101a35 52%, #0a1d2f 100%) !important;
++}
++
++.search-wrapper content-search-handoff-ui {
++  --content-search-handoff-ui-background-color: var(--newtab-background-color-secondary);
++  --content-search-handoff-ui-color: var(--newtab-text-primary-color);
++  --content-search-handoff-ui-fill: var(--newtab-text-secondary-color);
++  --content-search-handoff-ui-caret-color: var(--newtab-text-primary-color);
++  --content-search-handoff-ui-fakefocus-border-color: var(--newtab-primary-action-background);
++}
++
++.search-wrapper .search-inner-wrapper {
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(22px) saturate(175%);
++  backdrop-filter: blur(22px) saturate(175%);
++}
++
++.search-wrapper .search-handoff-button,
++.search-wrapper .search-handoff-button:focus,
++.search-wrapper .search-handoff-button:hover {
++  border-radius: 18px !important;
++}
++
++.top-site-outer .tile,
++.top-site-outer:hover .tile,
++.top-site-outer:focus .tile {
++  background: var(--newtab-background-card) !important;
++  border: 1px solid var(--wf-newtab-glass-border) !important;
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(18px) saturate(165%);
++  backdrop-filter: blur(18px) saturate(165%);
++  transition: transform 140ms ease, background 140ms ease, box-shadow 140ms ease !important;
++}
++
++.top-site-outer:hover .tile,
++.top-site-outer:focus .tile {
++  background: color-mix(in srgb, var(--newtab-background-color-secondary) 78%, var(--newtab-primary-action-background)) !important;
++  transform: translateY(-2px);
++}
++
++.card-outer,
++.ds-card,
++.ds-card-grid .ds-card,
++.ds-highlights .card-outer,
++.sections-card-ui {
++  background: var(--newtab-background-card) !important;
++  border: 1px solid var(--wf-newtab-glass-border) !important;
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(18px) saturate(160%);
++  backdrop-filter: blur(18px) saturate(160%);
++  overflow: hidden;
++}
++
++.card-outer:hover,
++.ds-card:hover {
++  box-shadow: var(--wf-newtab-glass-highlight), 0 14px 34px rgba(91, 91, 246, .24) !important;
++}
++
++.card-outer .card,
++.ds-card .meta,
++.ds-card .card-content {
++  background: transparent !important;
++}
++
++.top-site-outer .title,
++.top-site-outer .title .title-label,
++.card-outer .card-title,
++.ds-card .meta .title {
++  color: var(--newtab-text-primary-color) !important;
++}
++
++.section-title,
++.body-wrapper .section-title {
++  color: var(--newtab-text-primary-color) !important;
++  letter-spacing: .01em;
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  body {
++    background-image: none !important;
++  }
++  .top-site-outer .tile,
++  .card-outer,
++  .ds-card,
++  .sections-card-ui {
++    -webkit-backdrop-filter: none !important;
++    backdrop-filter: none !important;
++    background: var(--newtab-background-color-secondary) !important;
++    box-shadow: none !important;
++  }
++}
+diff --git a/browser/extensions/newtab/css/nova/activity-stream.css b/browser/extensions/newtab/css/nova/activity-stream.css
+index 57a6afaf7c..5ef8bc3eb3 100644
+--- a/browser/extensions/newtab/css/nova/activity-stream.css
++++ b/browser/extensions/newtab/css/nova/activity-stream.css
+@@ -15933,3 +15933,171 @@ hr {
+ .nova-enabled .ds-card.ds-spoc .story-footer .ds-spoc-sponsored {
+   font-size: var(--font-size-small);
+ }
++
++/* ===== Waterfox Aurora new tab / homepage theme ===== */
++:root,
++:root:not([lwt-newtab-brighttext]) {
++  --newtab-background-color: #eef2ff;
++  --newtab-background-color-secondary: rgba(255, 255, 255, .78);
++  --newtab-background-card: rgba(255, 255, 255, .62);
++  --newtab-text-primary-color: #18213a;
++  --newtab-text-secondary-color: rgba(24, 33, 58, .72);
++  --newtab-text-secondary-text: rgba(24, 33, 58, .64);
++  --newtab-text-topic-label-color: #5b5bf6;
++  --newtab-primary-action-background: #5b5bf6;
++  --newtab-primary-action-background-pocket: #0891b2;
++  --newtab-primary-element-hover-color: #4a4ae0;
++  --newtab-primary-element-active-color: #3f3fd0;
++  --newtab-element-hover-color: rgba(255, 255, 255, .78);
++  --newtab-element-active-color: rgba(235, 239, 255, .92);
++  --newtab-weather-background-color: rgba(255, 255, 255, .68);
++  --newtab-button-static-background: rgba(255, 255, 255, .55);
++  --newtab-button-static-hover-background: rgba(255, 255, 255, .82);
++  --newtab-button-static-active-background: rgba(231, 236, 255, .95);
++  --newtab-overlay-color: rgba(238, 242, 255, .82);
++  --newtab-card-placeholder-background-color: rgba(91, 91, 246, .14);
++  --newtab-section-card-box-shadow-color: rgba(55, 48, 163, .18);
++  --newtab-contextual-text-primary-color: #18213a;
++  --newtab-contextual-text-secondary-color: rgba(24, 33, 58, .72);
++  --wf-newtab-glass-border: rgba(255, 255, 255, .78);
++  --wf-newtab-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .9);
++  --wf-newtab-shadow: 0 10px 28px rgba(55, 48, 163, .16);
++}
++
++:root[lwt-newtab-brighttext] {
++  --newtab-background-color: #070b17;
++  --newtab-background-color-secondary: rgba(18, 28, 54, .74);
++  --newtab-background-card: rgba(19, 28, 51, .64);
++  --newtab-text-primary-color: #eef3ff;
++  --newtab-text-secondary-color: rgba(238, 243, 255, .74);
++  --newtab-text-secondary-text: rgba(238, 243, 255, .66);
++  --newtab-text-topic-label-color: #b8a7ff;
++  --newtab-primary-action-background: #8b5cf6;
++  --newtab-primary-action-background-pocket: #22d3ee;
++  --newtab-primary-element-text-color: #fff;
++  --newtab-element-hover-color: rgba(30, 44, 78, .78);
++  --newtab-element-active-color: rgba(39, 56, 96, .92);
++  --newtab-weather-background-color: rgba(18, 28, 54, .68);
++  --newtab-button-static-background: rgba(24, 36, 64, .65);
++  --newtab-button-static-hover-background: rgba(40, 58, 96, .82);
++  --newtab-button-static-active-background: rgba(50, 70, 112, .95);
++  --newtab-overlay-color: rgba(7, 11, 23, .82);
++  --newtab-card-placeholder-background-color: rgba(139, 92, 246, .22);
++  --newtab-section-card-box-shadow-color: rgba(0, 0, 0, .68);
++  --newtab-contextual-text-primary-color: #eef3ff;
++  --newtab-contextual-text-secondary-color: rgba(238, 243, 255, .74);
++  --wf-newtab-glass-border: rgba(190, 210, 255, .20);
++  --wf-newtab-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .14);
++  --wf-newtab-shadow: 0 12px 30px rgba(0, 0, 0, .55);
++}
++
++body {
++  background-color: var(--newtab-background-color) !important;
++  background-image:
++    radial-gradient(60% 80% at 12% 0%, rgba(129, 140, 248, .36), transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, rgba(34, 211, 238, .26), transparent 62%),
++    radial-gradient(50% 70% at 50% 100%, rgba(244, 114, 182, .15), transparent 70%),
++    linear-gradient(135deg, #eef2ff 0%, #f8f6ff 52%, #e8f8ff 100%) !important;
++  background-attachment: fixed !important;
++  background-size: cover !important;
++}
++
++:root[lwt-newtab-brighttext] body {
++  background-image:
++    radial-gradient(60% 80% at 12% 0%, rgba(91, 91, 246, .28), transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, rgba(34, 211, 238, .20), transparent 62%),
++    radial-gradient(50% 70% at 50% 100%, rgba(139, 92, 246, .20), transparent 70%),
++    linear-gradient(135deg, #070b17 0%, #101a35 52%, #0a1d2f 100%) !important;
++}
++
++.search-wrapper content-search-handoff-ui {
++  --content-search-handoff-ui-background-color: var(--newtab-background-color-secondary);
++  --content-search-handoff-ui-color: var(--newtab-text-primary-color);
++  --content-search-handoff-ui-fill: var(--newtab-text-secondary-color);
++  --content-search-handoff-ui-caret-color: var(--newtab-text-primary-color);
++  --content-search-handoff-ui-fakefocus-border-color: var(--newtab-primary-action-background);
++}
++
++.search-wrapper .search-inner-wrapper {
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(22px) saturate(175%);
++  backdrop-filter: blur(22px) saturate(175%);
++}
++
++.search-wrapper .search-handoff-button,
++.search-wrapper .search-handoff-button:focus,
++.search-wrapper .search-handoff-button:hover {
++  border-radius: 18px !important;
++}
++
++.top-site-outer .tile,
++.top-site-outer:hover .tile,
++.top-site-outer:focus .tile {
++  background: var(--newtab-background-card) !important;
++  border: 1px solid var(--wf-newtab-glass-border) !important;
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(18px) saturate(165%);
++  backdrop-filter: blur(18px) saturate(165%);
++  transition: transform 140ms ease, background 140ms ease, box-shadow 140ms ease !important;
++}
++
++.top-site-outer:hover .tile,
++.top-site-outer:focus .tile {
++  background: color-mix(in srgb, var(--newtab-background-color-secondary) 78%, var(--newtab-primary-action-background)) !important;
++  transform: translateY(-2px);
++}
++
++.card-outer,
++.ds-card,
++.ds-card-grid .ds-card,
++.ds-highlights .card-outer,
++.sections-card-ui {
++  background: var(--newtab-background-card) !important;
++  border: 1px solid var(--wf-newtab-glass-border) !important;
++  border-radius: 18px !important;
++  box-shadow: var(--wf-newtab-glass-highlight), var(--wf-newtab-shadow) !important;
++  -webkit-backdrop-filter: blur(18px) saturate(160%);
++  backdrop-filter: blur(18px) saturate(160%);
++  overflow: hidden;
++}
++
++.card-outer:hover,
++.ds-card:hover {
++  box-shadow: var(--wf-newtab-glass-highlight), 0 14px 34px rgba(91, 91, 246, .24) !important;
++}
++
++.card-outer .card,
++.ds-card .meta,
++.ds-card .card-content {
++  background: transparent !important;
++}
++
++.top-site-outer .title,
++.top-site-outer .title .title-label,
++.card-outer .card-title,
++.ds-card .meta .title {
++  color: var(--newtab-text-primary-color) !important;
++}
++
++.section-title,
++.body-wrapper .section-title {
++  color: var(--newtab-text-primary-color) !important;
++  letter-spacing: .01em;
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  body {
++    background-image: none !important;
++  }
++  .top-site-outer .tile,
++  .card-outer,
++  .ds-card,
++  .sections-card-ui {
++    -webkit-backdrop-filter: none !important;
++    backdrop-filter: none !important;
++    background: var(--newtab-background-color-secondary) !important;
++    box-shadow: none !important;
++  }
++}
+diff --git a/browser/themes/shared/preferences/preferences.css b/browser/themes/shared/preferences/preferences.css
+index 80722b9f86..1039b61204 100644
+--- a/browser/themes/shared/preferences/preferences.css
++++ b/browser/themes/shared/preferences/preferences.css
+@@ -1683,3 +1683,73 @@ setting-pane[onsearchpane] {
+     grid-template-columns: 1fr;
+   }
+ }
++
++/* ===== Waterfox Aurora settings/preferences theme ===== */
++:root {
++  --background-color-canvas: light-dark(#eef2ff, #070b17);
++  --background-color-box: light-dark(rgba(255, 255, 255, .76), rgba(18, 28, 54, .66));
++  --background-color-box-info: light-dark(rgba(91, 91, 246, .12), rgba(139, 92, 246, .18));
++  --text-color: light-dark(#18213a, #eef3ff);
++  --text-color-deemphasized: light-dark(#5d6986, #99a9cc);
++  --border-color: light-dark(rgba(79, 70, 229, .24), rgba(139, 108, 255, .32));
++  --border-color-deemphasized: light-dark(rgba(79, 70, 229, .14), rgba(139, 108, 255, .18));
++  --color-accent-primary: light-dark(#5b5bf6, #8b5cf6);
++  --color-accent-primary-hover: light-dark(#4a4ae0, #9d75ff);
++  --color-accent-primary-active: light-dark(#3f3fd0, #7c4be0);
++  --button-background-color-primary: var(--color-accent-primary);
++  --button-background-color-primary-hover: var(--color-accent-primary-hover);
++  --button-background-color-primary-active: var(--color-accent-primary-active);
++  --focus-outline-color: var(--color-accent-primary);
++  --card-border-color: var(--border-color);
++  --card-box-shadow: 0 10px 28px light-dark(rgba(55, 48, 163, .14), rgba(0, 0, 0, .42));
++}
++
++#preferences-root,
++#preferences-body,
++body {
++  background:
++    radial-gradient(60% 80% at 12% 0%, light-dark(rgba(129, 140, 248, .30), rgba(91, 91, 246, .22)) 0%, transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, light-dark(rgba(34, 211, 238, .22), rgba(34, 211, 238, .16)) 0%, transparent 62%),
++    linear-gradient(135deg, light-dark(#eef2ff, #070b17), light-dark(#f8f6ff, #101a35) 52%, light-dark(#e8f8ff, #0a1d2f)) !important;
++  background-attachment: fixed !important;
++  color: var(--text-color) !important;
++}
++
++.card,
++.setting-group,
++.sections-card-ui,
++#categories {
++  border-radius: 16px !important;
++}
++
++.card,
++.setting-group {
++  background: var(--background-color-box) !important;
++  border: 1px solid var(--border-color) !important;
++  box-shadow: 0 8px 24px light-dark(rgba(55, 48, 163, .10), rgba(0, 0, 0, .35)) !important;
++  -webkit-backdrop-filter: blur(18px) saturate(160%);
++  backdrop-filter: blur(18px) saturate(160%);
++}
++
++#categories {
++  background: light-dark(rgba(255, 255, 255, .62), rgba(18, 28, 54, .58)) !important;
++  border: 1px solid var(--border-color) !important;
++  box-shadow: 0 10px 28px light-dark(rgba(55, 48, 163, .12), rgba(0, 0, 0, .38)) !important;
++  -webkit-backdrop-filter: blur(22px) saturate(175%);
++  backdrop-filter: blur(22px) saturate(175%);
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  #preferences-root,
++  #preferences-body,
++  body {
++    background: var(--background-color-canvas) !important;
++  }
++  .card,
++  .setting-group,
++  #categories {
++    -webkit-backdrop-filter: none !important;
++    backdrop-filter: none !important;
++    box-shadow: none !important;
++  }
++}
+diff --git a/toolkit/themes/shared/in-content/common-shared.css b/toolkit/themes/shared/in-content/common-shared.css
+index 087d356b80..43ba517024 100644
+--- a/toolkit/themes/shared/in-content/common-shared.css
++++ b/toolkit/themes/shared/in-content/common-shared.css
+@@ -1104,3 +1104,45 @@ xul|*.addons-icon {
+ .back-button:dir(rtl) {
+   transform: scaleX(-1);
+ }
++
++/* ===== Waterfox Aurora in-content pages (about:addons, downloads, etc.) ===== */
++:host(.anonymous-content-host),
++:root {
++  --background-color-canvas: light-dark(#eef2ff, #070b17);
++  --background-color-box: light-dark(rgba(255, 255, 255, .76), rgba(18, 28, 54, .64));
++  --background-color-box-info: light-dark(rgba(91, 91, 246, .12), rgba(139, 92, 246, .18));
++  --text-color: light-dark(#18213a, #eef3ff);
++  --text-color-deemphasized: light-dark(#5d6986, #99a9cc);
++  --border-color: light-dark(rgba(79, 70, 229, .24), rgba(139, 108, 255, .32));
++  --border-color-deemphasized: light-dark(rgba(79, 70, 229, .14), rgba(139, 108, 255, .18));
++  --color-accent-primary: light-dark(#5b5bf6, #8b5cf6);
++  --color-accent-primary-hover: light-dark(#4a4ae0, #9d75ff);
++  --color-accent-primary-active: light-dark(#3f3fd0, #7c4be0);
++  --focus-outline-color: var(--color-accent-primary);
++}
++
++:root:not([dialogroot]) {
++  background:
++    radial-gradient(60% 80% at 12% 0%, light-dark(rgba(129, 140, 248, .30), rgba(91, 91, 246, .22)) 0%, transparent 65%),
++    radial-gradient(55% 70% at 86% 8%, light-dark(rgba(34, 211, 238, .22), rgba(34, 211, 238, .16)) 0%, transparent 62%),
++    linear-gradient(135deg, light-dark(#eef2ff, #070b17), light-dark(#f8f6ff, #101a35) 52%, light-dark(#e8f8ff, #0a1d2f)) !important;
++  background-attachment: fixed !important;
++  color: var(--text-color) !important;
++}
++
++html|body {
++  background: transparent !important;
++}
++
++.card,
++.panel-list-item,
++.addon.card,
++.download {
++  border-radius: 14px !important;
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  :root:not([dialogroot]) {
++    background: var(--background-color-canvas) !important;
++  }
++}
 -- 
 2.43.0
 
