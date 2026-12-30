@@ -102,4 +102,7 @@ overlay copy.
   light/dark and high-contrast modes.
 - Browser UI defaults keep the standard top tab strip while exposing the
   left sidebar tools rail.
+- Added a distinct "Waterfox Aurora" chrome theme: gradient glass toolbox,
+  rounded pill tabs with accent glow, floating rounded address bar, custom
+  toolbar buttons, rounded sidebar cards, and high-contrast fallbacks.
 - JS syntax of `videocontrols.js` was checked with `node --check`.

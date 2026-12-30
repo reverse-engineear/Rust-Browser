@@ -1,7 +1,7 @@
 From f3c664437951d07fee844d8fa1dce0d5d01604c1 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 16:31:43 +0000
-Subject: [PATCH 1/6] Add Waterfox custom player engine milestone 1: PDM
+Subject: [PATCH 1/7] Add Waterfox custom player engine milestone 1: PDM
  selection hook and Rust media engine crate
 
 ---
@@ -4827,7 +4827,7 @@ index cc10d67278..e2ef04e405 100644
 From 1bdc54bf81608794fc33165e079043b150dac889 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 17:07:11 +0000
-Subject: [PATCH 2/6] Add custom player C ABI/FFI frame ring and
+Subject: [PATCH 2/7] Add custom player C ABI/FFI frame ring and
  MediaDataDecoder video adapter wrapper
 
 ---
@@ -6662,7 +6662,7 @@ index 0000000000..d05105efad
 From 377abcdf271e13f649f83aefe01f1f8c56948049 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 18:33:10 +0000
-Subject: [PATCH 3/6] Add UC/ReVanced-style source-level custom video player UI
+Subject: [PATCH 3/7] Add UC/ReVanced-style source-level custom video player UI
  for Waterfox
 
 ---
@@ -7379,7 +7379,7 @@ index 48b41881dc..8adc6be573 100644
 From b5ecc408cadf118cd4ce1c0fd23ae5cc7683ceea Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Tue, 29 Dec 2026 19:04:13 +0000
-Subject: [PATCH 4/6] Split custom player prefs: enable UC UI by default, keep
+Subject: [PATCH 4/7] Split custom player prefs: enable UC UI by default, keep
  Rust engine opt-in
 
 ---
@@ -7522,7 +7522,7 @@ index 7a294de114..1d87ae39b4 100644
 From ddaefa089cb807cfd5eb9978df26ce29b901a624 Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:13:37 +0000
-Subject: [PATCH 5/6] Fix custom player build, icons, theme, YouTube overlap
+Subject: [PATCH 5/7] Fix custom player build, icons, theme, YouTube overlap
  and restore top tabs
 
 ---
@@ -7851,7 +7851,7 @@ index 6de3d38788..f365adee7f 100644
 From b1200b204aec3ce52e3f7c3bbc30250ae68e194a Mon Sep 17 00:00:00 2001
 From: Nrh Asiful Islam <asifulislam01234@gmail.com>
 Date: Wed, 30 Dec 2026 08:34:38 +0000
-Subject: [PATCH 6/6] Skip custom player overlay on common site-owned player
+Subject: [PATCH 6/7] Skip custom player overlay on common site-owned player
  containers
 
 ---
@@ -7902,6 +7902,286 @@ index bdb831442f..63954bdcad 100644
    }
  
    static isPictureInPictureVideo(someVideo) {
+-- 
+2.43.0
+
+
+From b8e442a58815a65c775d9f61c045224790f543e0 Mon Sep 17 00:00:00 2001
+From: Nrh Asiful Islam <asifulislam01234@gmail.com>
+Date: Wed, 30 Dec 2026 09:02:09 +0000
+Subject: [PATCH 7/7] Add Waterfox Aurora browser chrome redesign
+
+---
+ browser/themes/shared/browser-shared.css | 259 +++++++++++++++++++++++
+ 1 file changed, 259 insertions(+)
+
+diff --git a/browser/themes/shared/browser-shared.css b/browser/themes/shared/browser-shared.css
+index 12d5982b12..cdbd168d58 100644
+--- a/browser/themes/shared/browser-shared.css
++++ b/browser/themes/shared/browser-shared.css
+@@ -1726,3 +1726,262 @@ popupnotificationcontent {
+ #bookmarksToolbarFolderMenu {
+   --menuitem-icon: url("chrome://browser/skin/places/bookmarksToolbar.svg");
+ }
++
++/* ===== Waterfox Aurora distinct browser chrome theme ===== */
++:root {
++  --wf-bg:
++    linear-gradient(135deg, light-dark(#edf1ff, #070b17) 0%, light-dark(#f8f6ff, #101a35) 52%, light-dark(#e8f8ff, #0a1d2f) 100%);
++  --wf-surface: light-dark(#ffffff, #131c33);
++  --wf-surface-2: light-dark(#f1f4ff, #1b2745);
++  --wf-surface-3: light-dark(#e5ebff, #24325a);
++  --wf-border: light-dark(rgba(79, 70, 229, .22), rgba(139, 108, 255, .30));
++  --wf-border-strong: light-dark(rgba(79, 70, 229, .45), rgba(34, 211, 238, .48));
++  --wf-text: light-dark(#18213a, #eef3ff);
++  --wf-muted: light-dark(#5d6986, #99a9cc);
++  --wf-accent: light-dark(#5b5bf6, #8b5cf6);
++  --wf-accent-2: light-dark(#0891b2, #22d3ee);
++  --wf-glow: light-dark(rgba(91, 91, 246, .28), rgba(139, 92, 246, .38));
++  --wf-shadow: 0 10px 28px light-dark(rgba(55, 48, 163, .16), rgba(0, 0, 0, .42));
++
++  --lwt-accent-color: light-dark(#edf1ff, #070b17) !important;
++  --lwt-text-color: var(--wf-text) !important;
++  --toolbox-background-color: transparent !important;
++  --toolbox-text-color: var(--wf-text) !important;
++  --toolbar-background-color: transparent !important;
++  --toolbar-text-color: var(--wf-text) !important;
++  --toolbar-field-background-color: var(--wf-surface) !important;
++  --toolbar-field-color: var(--wf-text) !important;
++  --toolbar-field-border-color: var(--wf-border) !important;
++  --toolbar-field-focus-border-color: var(--wf-accent) !important;
++  --toolbar-field-focus-background-color: var(--wf-surface) !important;
++  --sidebar-background-color: var(--wf-surface) !important;
++  --sidebar-text-color: var(--wf-text) !important;
++  --sidebar-border-color: var(--wf-border) !important;
++  --chrome-content-separator-color: var(--wf-border) !important;
++  --panel-background: var(--wf-surface) !important;
++  --panel-color: var(--wf-text) !important;
++  --panel-border-color: var(--wf-border) !important;
++  --urlbar-background-border-radius: 14px !important;
++  --urlbar-background-background-color: var(--wf-surface) !important;
++  --urlbar-background-background-color-focused: var(--wf-surface) !important;
++  --urlbar-background-border: 1px solid var(--wf-border) !important;
++  --urlbar-background-outline-focused: 2px solid var(--wf-accent) !important;
++  --urlbar-input-container-border: 1px solid transparent !important;
++  --tab-border-radius: 12px !important;
++  --tab-block-margin: 4px 6px !important;
++  --tab-selected-textcolor: var(--wf-text) !important;
++  --tab-hover-outline-color: transparent !important;
++  --tab-selected-outline-color: transparent !important;
++  --tab-background-color-selected: var(--wf-surface) !important;
++  --toolbarbutton-border-radius: 12px !important;
++  --focus-outline-color: var(--wf-accent) !important;
++}
++
++body {
++  background: var(--wf-bg) !important;
++  color: var(--wf-text) !important;
++}
++
++#navigator-toolbox {
++  background: var(--wf-bg) !important;
++  color: var(--wf-text) !important;
++  border-bottom: 1px solid var(--wf-border) !important;
++  box-shadow: 0 8px 26px light-dark(rgba(55, 48, 163, .10), rgba(0, 0, 0, .35)) !important;
++}
++
++#TabsToolbar,
++#nav-bar,
++#PersonalToolbar,
++#toolbar-menubar {
++  background: transparent !important;
++  color: var(--wf-text) !important;
++  border-color: var(--wf-border) !important;
++}
++
++#TabsToolbar {
++  padding-inline: 8px !important;
++}
++
++#nav-bar {
++  padding-inline: 8px !important;
++  border-top: 0 !important;
++}
++
++#tabbrowser-tabs {
++  border-inline-start: 0 !important;
++}
++
++.tabbrowser-tab {
++  --tab-min-height: 38px !important;
++  --tab-block-margin: 4px 5px !important;
++  --tab-border-radius: 12px !important;
++}
++
++.tabbrowser-tab > .tab-stack > .tab-background {
++  border-radius: 12px !important;
++  border: 1px solid transparent !important;
++  background: transparent !important;
++  box-shadow: none !important;
++  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease !important;
++}
++
++.tabbrowser-tab:hover:not([selected]) > .tab-stack > .tab-background {
++  background: color-mix(in srgb, var(--wf-accent) 12%, transparent) !important;
++  border-color: var(--wf-border) !important;
++}
++
++.tabbrowser-tab[selected] > .tab-stack > .tab-background {
++  background: linear-gradient(
++    135deg,
++    color-mix(in srgb, var(--wf-accent) 20%, var(--wf-surface)),
++    var(--wf-surface) 65%,
++    color-mix(in srgb, var(--wf-accent-2) 12%, var(--wf-surface))
++  ) !important;
++  border-color: color-mix(in srgb, var(--wf-accent) 58%, transparent) !important;
++  box-shadow: 0 5px 18px var(--wf-glow) !important;
++}
++
++.tabbrowser-tab[selected] .tab-label {
++  font-weight: 650 !important;
++}
++
++.tabbrowser-tab .tab-close-button {
++  border-radius: 50% !important;
++  transition: background 120ms ease, color 120ms ease !important;
++}
++
++.tabbrowser-tab .tab-close-button:hover {
++  background: color-mix(in srgb, var(--wf-accent) 26%, transparent) !important;
++  color: var(--wf-text) !important;
++}
++
++#tabs-newtab-button,
++#vertical-tabs-newtab-button {
++  border-radius: 12px !important;
++  transition: background 140ms ease !important;
++}
++
++#tabs-newtab-button:hover,
++#vertical-tabs-newtab-button:hover {
++  background: color-mix(in srgb, var(--wf-accent) 16%, transparent) !important;
++}
++
++#urlbar-container {
++  --urlbar-min-height: 38px !important;
++}
++
++.urlbar-background,
++#urlbar-background {
++  background: var(--wf-surface) !important;
++  border: 1px solid var(--wf-border) !important;
++  border-radius: 14px !important;
++  box-shadow: 0 4px 16px light-dark(rgba(55, 48, 163, .12), rgba(0, 0, 0, .30)) !important;
++}
++
++#urlbar[focused] > .urlbar-background,
++#urlbar[focused] > #urlbar-background,
++#urlbar:focus-within > .urlbar-background,
++#urlbar:focus-within > #urlbar-background {
++  border-color: var(--wf-accent) !important;
++  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-accent) 24%, transparent), 0 8px 24px var(--wf-glow) !important;
++}
++
++#urlbar-input,
++#searchbar {
++  color: var(--wf-text) !important;
++}
++
++#urlbar-input::placeholder {
++  color: var(--wf-muted) !important;
++}
++
++toolbarbutton.toolbarbutton-1,
++#back-button,
++#forward-button,
++#stop-reload-button,
++#sidebar-button,
++#PanelUI-menu-button {
++  border-radius: 12px !important;
++}
++
++toolbarbutton.toolbarbutton-1:hover:not([disabled]),
++#back-button:hover:not([disabled]),
++#forward-button:hover:not([disabled]),
++#stop-reload-button:hover:not([disabled]),
++#sidebar-button:hover:not([disabled]),
++#PanelUI-menu-button:hover:not([disabled]) {
++  background: color-mix(in srgb, var(--wf-accent) 15%, transparent) !important;
++}
++
++#sidebar-container,
++sidebar-main {
++  background: linear-gradient(180deg, var(--wf-surface) 0%, var(--wf-surface-2) 100%) !important;
++  color: var(--wf-text) !important;
++}
++
++#sidebar-container {
++  margin-block: 6px !important;
++  margin-inline-start: 6px !important;
++  border: 1px solid var(--wf-border) !important;
++  border-radius: 16px !important;
++  box-shadow: var(--wf-shadow) !important;
++  overflow: clip !important;
++}
++
++#sidebar-box {
++  margin-block: 6px !important;
++  margin-inline-start: 6px !important;
++  border: 1px solid var(--wf-border) !important;
++  border-radius: 16px !important;
++  background: var(--wf-surface) !important;
++  color: var(--wf-text) !important;
++  box-shadow: var(--wf-shadow) !important;
++}
++
++#sidebar-header {
++  background: transparent !important;
++  border-bottom: 1px solid var(--wf-border) !important;
++}
++
++#PersonalToolbar {
++  border-top: 1px solid var(--wf-border) !important;
++}
++
++.bookmark-item {
++  border-radius: 999px !important;
++}
++
++.bookmark-item:hover {
++  background: color-mix(in srgb, var(--wf-accent) 14%, transparent) !important;
++}
++
++.titlebar-button {
++  border-radius: 10px !important;
++  transition: background 120ms ease !important;
++}
++
++.titlebar-button:hover {
++  background: color-mix(in srgb, var(--wf-accent) 22%, transparent) !important;
++}
++
++#tabbrowser-tabbox,
++#tabbrowser-tabpanels {
++  background: transparent !important;
++}
++
++@media (prefers-contrast: more), (forced-colors: active) {
++  :root {
++    --wf-surface: light-dark(#ffffff, #000000);
++    --wf-surface-2: light-dark(#f5f5f5, #0a0a0a);
++    --wf-border: light-dark(#000000, #ffffff);
++    --wf-text: light-dark(#000000, #ffffff);
++    --wf-accent: light-dark(#0033cc, #ffd400);
++    --wf-accent-2: light-dark(#006699, #00ffff);
++  }
++
++  .tabbrowser-tab[selected] > .tab-stack > .tab-background,
++  .urlbar-background,
++  #urlbar-background {
++    box-shadow: none !important;
++  }
++}
 -- 
 2.43.0
 
