@@ -94,10 +94,10 @@ overlay copy.
   CSS and UA-widget shadow DOM all pass the automated test.
 - Custom decoder pref verified: `WaterfoxCustomPlayer` wraps the FFmpeg decoder
   module and playback succeeds.
-- YouTube/site-owned player pages skip the custom overlay so native site
-  controls do not overlap; normal `<video>` pages still use the custom UI.
-  Verified against a real YouTube video page and the local YouTube-style
-  fixture.
+- Every non-preview `<video>` uses the Waterfox custom player UI, including
+  YouTube and Pornhub; site-owned control layers are hidden so the browser
+  player is the single visible control surface. Verified on real YouTube and
+  Pornhub video pages, including playback via the custom controls.
 - Custom player icons use `context-fill` with theme-aware CSS variables for
   light/dark and high-contrast modes.
 - Browser UI defaults keep the standard top tab strip while exposing the
